@@ -1,0 +1,94 @@
+// Текст на доске: **жирный** и переносы строк; подбор размера шрифта под стикер.
+import { Fragment, type ReactNode } from 'react';
+
+export function RichText({ text }: { text: string }): ReactNode {
+  const lines = text.split('\n');
+  return lines.map((line, i) => (
+    <Fragment key={i}>
+      {renderBold(line)}
+      {i < lines.length - 1 && <br />}
+    </Fragment>
+  ));
+}
+
+function renderBold(line: string): ReactNode[] {
+  const out: ReactNode[] = [];
+  const re = /\*\*(.+?)\*\*/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let k = 0;
+  while ((m = re.exec(line))) {
+    if (m.index > last) out.push(line.slice(last, m.index));
+    out.push(<strong key={k++}>{m[1]}</strong>);
+    last = m.index + m[0].length;
+  }
+  if (last < line.length) out.push(line.slice(last));
+  if (out.length === 0) out.push('​');
+  return out;
+}
+
+export const stripMarks = (t: string) => t.replace(/\*\*(.+?)\*\*/g, '$1');
+
+let meas: HTMLDivElement | null = null;
+const cache = new Map<string, number>();
+
+function getMeas(): HTMLDivElement {
+  if (meas) return meas;
+  meas = document.createElement('div');
+  Object.assign(meas.style, {
+    position: 'fixed',
+    left: '-100000px',
+    top: '0',
+    visibility: 'hidden',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'normal',
+    wordBreak: 'normal',
+    lineHeight: '1.3',
+    fontFamily: 'var(--font)',
+    pointerEvents: 'none',
+  } satisfies Partial<CSSStyleDeclaration>);
+  document.body.appendChild(meas);
+  return meas;
+}
+
+/** Самый крупный размер шрифта, при котором текст помещается в прямоугольник. */
+export function fitFontSize(text: string, w: number, h: number, max: number, weight = 400, min = 6): number {
+  const t = stripMarks(text || '');
+  if (!t.trim()) return max;
+  const key = `${w}|${h}|${max}|${weight}|${t}`;
+  const hit = cache.get(key);
+  if (hit !== undefined) return hit;
+  const m = getMeas();
+  m.style.width = `${Math.max(1, w)}px`;
+  m.style.fontWeight = String(weight);
+  m.textContent = t + (t.endsWith('\n') ? ' ' : '');
+  let lo = min;
+  let hi = Math.max(min, Math.floor(max));
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    m.style.fontSize = `${mid}px`;
+    if (m.scrollHeight <= h + 0.5 && m.scrollWidth <= w + 0.5) lo = mid;
+    else hi = mid - 1;
+  }
+  if (cache.size > 3000) cache.clear();
+  cache.set(key, lo);
+  return lo;
+}
+
+/** Высота текста при заданной ширине и размере шрифта. */
+export function measureHeight(text: string, w: number, fontSize: number, weight = 400): number {
+  const m = getMeas();
+  m.style.width = `${Math.max(1, w)}px`;
+  m.style.fontWeight = String(weight);
+  m.style.fontSize = `${fontSize}px`;
+  m.textContent = stripMarks(text || '') || ' ';
+  return m.scrollHeight;
+}
+
+export function stickyPadding(w: number, h: number): number {
+  return Math.max(6, Math.round(Math.min(w, h) * 0.08));
+}
+
+export function stickyMaxFont(w: number, h: number, base?: number): number {
+  return base ?? Math.max(10, Math.round(Math.min(w, h) / 6.5));
+}

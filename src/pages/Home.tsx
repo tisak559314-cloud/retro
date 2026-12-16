@@ -1,0 +1,209 @@
+// Главная: мои доски и создание новой ретроспективы.
+import { useEffect, useMemo, useState } from 'react';
+import { LayoutTemplate, MoreHorizontal, Plus, Square, Trash2, Users } from 'lucide-react';
+import type { BoardListItem } from '../../shared/types.ts';
+import { rest } from '../lib/api.ts';
+import { forgetBoard, getHostKey, getRecent, saveHostKey } from '../lib/identity.ts';
+import { fmtDate } from '../lib/time.ts';
+import { Logo } from '../board/TopBar.tsx';
+import { Modal } from '../ui/Modal.tsx';
+import { askConfirm, showMessage } from '../ui/Dialogs.tsx';
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const STEP_COLORS = ['#4262FF', '#F76B15', '#2E9E5B', '#0090FF', '#7B61FF', '#E5484D', '#D6409F', '#E5A000'];
+
+export function Home() {
+  const [boards, setBoards] = useState<BoardListItem[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [recent, setRecent] = useState(getRecent);
+
+  useEffect(() => {
+    document.title = 'Retro — доски для ретроспектив';
+    rest
+      .list(getRecent().map((r) => r.id))
+      .then(setBoards)
+      .catch((e: Error) => setError(e.message));
+  }, []);
+
+  const mine = useMemo(() => {
+    if (!boards) return [];
+    const byId = new Map(boards.map((b) => [b.id, b]));
+    return recent.map((r) => byId.get(r.id)).filter(Boolean) as BoardListItem[];
+  }, [boards, recent]);
+
+  const remove = async (b: BoardListItem) => {
+    const key = getHostKey(b.id);
+    if (!key) {
+      forgetBoard(b.id);
+      setRecent(getRecent());
+      return;
+    }
+    const ok = await askConfirm({ title: `Удалить доску «${b.title}»?`, text: 'Доска удалится у всех участников. Это нельзя отменить.', ok: 'Удалить', danger: true });
+    if (!ok) return;
+    try {
+      await rest.remove(b.id, key);
+      forgetBoard(b.id);
+      setRecent(getRecent());
+      setBoards((list) => list?.filter((x) => x.id !== b.id) || null);
+    } catch (e) {
+      showMessage('Не удалось удалить доску', (e as Error).message);
+    }
+  };
+
+  return (
+    <div className="home">
+      <header className="home-head">
+        <div className="home-brand">
+          <Logo size={32} />
+          <span>Retro</span>
+        </div>
+        <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
+          <Plus size={18} /> Новая доска
+        </button>
+      </header>
+
+      <main className="home-main">
+        <section className="home-hero">
+          <button type="button" className="template-tile is-main" onClick={() => setCreating(true)}>
+            <span className="tile-strip">
+              {STEP_COLORS.map((c) => (
+                <span key={c} style={{ background: c }} />
+              ))}
+            </span>
+            <span className="tile-title">Ретроспектива · 8 шагов</span>
+            <span className="tile-sub">Team Pulse, Health Check, Sailboat, комнаты для групп, голосование, Action Plan</span>
+          </button>
+        </section>
+
+        <section>
+          <h2 className="home-h2">Мои доски</h2>
+          {error && <div className="form-error">Не удалось загрузить доски: {error}</div>}
+          {!boards && !error && <div className="muted">Загружаю…</div>}
+          {boards && mine.length === 0 && (
+            <div className="home-empty">
+              <p>Здесь появятся доски, которые вы создали или открывали.</p>
+              <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
+                <Plus size={18} /> Создать первую доску
+              </button>
+            </div>
+          )}
+          <div className="board-grid">
+            {mine.map((b) => (
+              <BoardCard key={b.id} b={b} isHost={!!getHostKey(b.id)} onRemove={() => void remove(b)} />
+            ))}
+          </div>
+        </section>
+      </main>
+      {creating && <CreateModal onClose={() => setCreating(false)} />}
+    </div>
+  );
+}
+
+function BoardCard({ b, isHost, onRemove }: { b: BoardListItem; isHost: boolean; onRemove: () => void }) {
+  const [menu, setMenu] = useState(false);
+  return (
+    <div className="board-card">
+      <a href={`/b/${b.id}`} className="board-thumb" aria-label={b.title}>
+        <span className="thumb-strip">
+          {STEP_COLORS.map((c) => (
+            <span key={c} style={{ background: c }} />
+          ))}
+        </span>
+        <span className="thumb-stickies">
+          {['#FFF9B1', '#BEDCFF', '#D5F692', '#FFCEE0', '#FFC685'].map((c) => (
+            <span key={c} style={{ background: c }} />
+          ))}
+        </span>
+      </a>
+      <div className="board-info">
+        <a href={`/b/${b.id}`} className="board-name">
+          {b.title}
+        </a>
+        <div className="board-meta">
+          <span>{fmtDate(b.updatedAt)}</span>
+          {b.online > 0 && (
+            <span className="live">
+              <Users size={13} /> {b.online} онлайн
+            </span>
+          )}
+          {isHost && <span className="tag">ведущий</span>}
+        </div>
+      </div>
+      <button type="button" className="icon-btn board-more" aria-label="Ещё" onClick={() => setMenu((v) => !v)}>
+        <MoreHorizontal size={18} />
+      </button>
+      {menu && (
+        <div className="menu board-menu" onMouseLeave={() => setMenu(false)}>
+          <button type="button" className="menu-item danger" onClick={onRemove}>
+            <Trash2 size={15} /> {isHost ? 'Удалить доску' : 'Убрать из списка'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CreateModal({ onClose }: { onClose: () => void }) {
+  const now = new Date();
+  const [title, setTitle] = useState(`Retrospective · ${MONTHS[now.getMonth()]} ${now.getFullYear()}`);
+  const [template, setTemplate] = useState<'retro' | 'blank'>('retro');
+  const [requireName, setRequireName] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const create = async () => {
+    if (!title.trim() || busy) return;
+    setBusy(true);
+    try {
+      const r = await rest.create(title.trim(), template, requireName);
+      saveHostKey(r.id, r.hostKey);
+      location.assign(`/b/${r.id}`);
+    } catch (e) {
+      setErr((e as Error).message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title="Новая доска" onClose={onClose} width={520}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void create();
+        }}
+      >
+        <label className="field">
+          <span>Название</span>
+          <input autoFocus value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} placeholder="Команда | Retrospective #1 | Ноябрь" />
+        </label>
+        <div className="field">
+          <span>Шаблон</span>
+          <div className="template-pick">
+            <button type="button" className={`template-opt${template === 'retro' ? ' is-on' : ''}`} onClick={() => setTemplate('retro')}>
+              <LayoutTemplate size={20} />
+              <b>Ретро · 8 шагов</b>
+              <small>Комнаты для групп, голосование и таймер</small>
+            </button>
+            <button type="button" className={`template-opt${template === 'blank' ? ' is-on' : ''}`} onClick={() => setTemplate('blank')}>
+              <Square size={20} />
+              <b>Пустая доска</b>
+              <small>Рамки и стикеры добавите сами</small>
+            </button>
+          </div>
+        </div>
+        <label className="check">
+          <input type="checkbox" checked={requireName} onChange={(e) => setRequireName(e.target.checked)} />
+          <span>
+            Требовать имя при входе
+            <small>{requireName ? 'Участник не войдёт, пока не напишет имя' : 'Кто не напишет имя, войдёт как Visitor, Creator, Explorer…'}</small>
+          </span>
+        </label>
+        {err && <div className="form-error">{err}</div>}
+        <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={!title.trim() || busy}>
+          {busy ? 'Создаю…' : 'Создать доску'}
+        </button>
+      </form>
+    </Modal>
+  );
+}

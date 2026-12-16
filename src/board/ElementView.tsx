@@ -1,0 +1,250 @@
+// Отрисовка одного элемента доски.
+import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react';
+import { Lock, Minus, Plus, ThumbsUp } from 'lucide-react';
+import type { BoardElement, ElementPatch } from '../../shared/types.ts';
+import { RichText, fitFontSize, measureHeight, stickyMaxFont, stickyPadding } from '../lib/text.tsx';
+import { api, deleteElements, patchElements } from '../state/board.ts';
+import { ui } from '../state/ui.ts';
+
+export interface VoteProps {
+  active: boolean;
+  mine: number;
+  total: number | null;
+  ended: boolean;
+}
+
+interface Props {
+  el: BoardElement;
+  selected: boolean;
+  editing: boolean;
+  isHost: boolean;
+  zoom: number;
+  vote: VoteProps | null;
+}
+
+function ElementViewInner({ el, selected, editing, isHost, zoom, vote }: Props) {
+  const base: CSSProperties = { left: el.x, top: el.y, width: el.w, height: el.h };
+
+  if (el.type === 'frame') {
+    return (
+      <div className={`el el-frame${selected ? ' is-selected' : ''}`} style={{ ...base, background: el.color || '#fff' }} data-frame={el.id}>
+        <div className="frame-title" data-id={el.id} style={{ transform: `scale(${1 / zoom})`, maxWidth: Math.max(24, el.w * zoom) }} title={el.title || 'Рамка'}>
+          {el.title || 'Рамка'}
+        </div>
+      </div>
+    );
+  }
+
+  if (el.type === 'dot') {
+    return <div className={`el el-dot${selected ? ' is-selected' : ''}`} data-id={el.id} style={{ ...base, background: el.color }} />;
+  }
+
+  if (el.type === 'dispenser' && el.spawn === 'sticky') {
+    return (
+      <div className="el el-dispenser is-pad" data-id={el.id} style={base} title="Потяните, чтобы взять стикер">
+        <span className="disp-pad" aria-hidden style={{ background: el.color }} />
+        <span className="disp-label">Стикеры — бери</span>
+      </div>
+    );
+  }
+
+  if (el.type === 'dispenser') {
+    return (
+      <div className="el el-dispenser" data-id={el.id} style={base} title="Потяните, чтобы взять кружок">
+        <span className="disp-dots" aria-hidden>
+          {[0, 1, 2].map((i) => (
+            <span key={i} style={{ background: el.color }} />
+          ))}
+        </span>
+        <span className="disp-label">{el.text || 'Тяни кружок'}</span>
+      </div>
+    );
+  }
+
+  if (el.type === 'sticky') return <Sticky el={el} selected={selected} editing={editing} vote={vote} />;
+
+  // text и shape
+  const pad = el.padding ?? (el.type === 'shape' ? 12 : 0);
+  const style: CSSProperties = {
+    ...base,
+    color: el.textColor || '#050038',
+    fontSize: el.fontSize || 16,
+    fontWeight: el.fontWeight || 400,
+    textAlign: el.align || (el.type === 'shape' ? 'center' : 'left'),
+    justifyContent:
+      el.vAlign === 'top' ? 'flex-start' : el.vAlign === 'bottom' ? 'flex-end' : el.vAlign === 'middle' || el.type === 'shape' ? 'center' : 'flex-start',
+    padding: pad,
+  };
+  if (el.type === 'shape') {
+    style.background = el.color || '#fff';
+    style.borderRadius = el.radius ?? 12;
+    if (el.borderWidth) style.boxShadow = `inset 0 0 0 ${el.borderWidth}px ${el.borderColor || '#E4E6EE'}`;
+  }
+  const timer = !!el.timerMin && isHost;
+  return (
+    <div
+      className={`el el-${el.type}${selected ? ' is-selected' : ''}${timer ? ' is-timer' : ''}`}
+      data-id={el.id}
+      style={style}
+      title={timer ? `Нажмите, чтобы запустить таймер на ${el.timerMin} мин` : undefined}
+    >
+      {editing ? (
+        <TextEditor el={el} fontSize={el.fontSize || 16} />
+      ) : (
+        <div className="el-text">{el.text ? <RichText text={el.text} /> : <span className="placeholder">{el.placeholder || ''}</span>}</div>
+      )}
+      {el.locked && isHost && selected && (
+        <span className="lock-badge" style={{ transform: `scale(${1 / zoom})` }}>
+          <Lock size={12} />
+        </span>
+      )}
+    </div>
+  );
+}
+
+function Sticky({ el, selected, editing, vote }: { el: BoardElement; selected: boolean; editing: boolean; vote: VoteProps | null }) {
+  const pad = stickyPadding(el.w, el.h);
+  const max = stickyMaxFont(el.w, el.h, el.fontSize);
+  const size = fitFontSize(el.text || ' ', el.w - pad * 2, el.h - pad * 2, max, el.fontWeight || 400);
+  return (
+    <div
+      className={`el el-sticky${selected ? ' is-selected' : ''}`}
+      data-id={el.id}
+      style={{ left: el.x, top: el.y, width: el.w, height: el.h, background: el.color || '#FFF9B1', padding: pad, fontSize: size }}
+    >
+      {editing ? (
+        <TextEditor el={el} fontSize={size} />
+      ) : (
+        <div className="el-text sticky-text">
+          {el.text ? <RichText text={el.text} /> : <span className="placeholder">{el.placeholder || ''}</span>}
+        </div>
+      )}
+      {vote && <VoteControls el={el} vote={vote} />}
+    </div>
+  );
+}
+
+function VoteControls({ el, vote }: { el: BoardElement; vote: VoteProps }) {
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+  return (
+    <>
+      {vote.total !== null && vote.total > 0 && (
+        <span className={`vote-total${vote.ended ? ' is-final' : ''}`} title="Всего голосов">
+          {vote.total}
+        </span>
+      )}
+      {vote.active && (
+        <span className="vote-ctl" onPointerDown={stop} onDoubleClick={stop}>
+          {vote.mine > 0 && (
+            <button type="button" className="vote-btn minus" aria-label="Забрать голос" onClick={() => api.voteCast(el.id, -1)}>
+              <Minus size={14} />
+            </button>
+          )}
+          <button type="button" className={`vote-btn plus${vote.mine > 0 ? ' has' : ''}`} aria-label="Отдать голос" onClick={() => api.voteCast(el.id, 1)}>
+            {vote.mine > 0 ? <span className="vote-mine">{vote.mine}</span> : <ThumbsUp size={14} />}
+            <Plus size={12} />
+          </button>
+        </span>
+      )}
+    </>
+  );
+}
+
+/** Поле ввода поверх элемента: печать видна всем сразу, в историю попадает одной правкой. */
+function TextEditor({ el, fontSize }: { el: BoardElement; fontSize: number }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const initial = useRef({ text: el.text || '', h: el.h });
+  const done = useRef(false);
+  const value = useRef(el.text || '');
+  const autoGrow = el.type === 'text';
+  const pad = el.padding || 0;
+
+  useLayoutEffect(() => {
+    const ta = ref.current;
+    if (!ta) return;
+    ta.focus({ preventScroll: true });
+    const len = ta.value.length;
+    ta.setSelectionRange(len, len);
+  }, []);
+
+  const heightFor = (text: string) =>
+    Math.max(Math.round((el.fontSize || 16) * 1.4), Math.ceil(measureHeight(text, el.w - pad * 2, el.fontSize || 16, el.fontWeight || 400)) + pad * 2);
+
+  const finish = () => {
+    if (done.current) return;
+    done.current = true;
+    const text = value.current;
+    if (ui.get().editingId === el.id) ui.set({ editingId: null });
+    if (autoGrow && !text.trim()) {
+      deleteElements([el.id], initial.current.text !== '');
+      return;
+    }
+    if (text === initial.current.text) return;
+    const patch: ElementPatch = { id: el.id, text };
+    const prev: ElementPatch = { id: el.id, text: initial.current.text };
+    if (autoGrow) {
+      patch.h = heightFor(text);
+      prev.h = initial.current.h;
+    }
+    patchElements([patch], { prev: [prev] });
+  };
+
+  // Закрытие редактора любым путём (клик мимо, удаление, смена выделения) сохраняет текст.
+  // Сохраняем после таймера: StrictMode «примеряет» размонтирование и сразу монтирует снова —
+  // такое ложное закрытие не должно выключать редактор.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      setTimeout(() => {
+        if (!mounted.current) finish();
+      }, 0);
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  return (
+    <textarea
+      ref={ref}
+      maxLength={5000}
+      className="el-editor"
+      defaultValue={el.text || ''}
+      placeholder={el.placeholder || (autoGrow ? 'Введите текст' : '')}
+      spellCheck={false}
+      style={{ fontSize, fontWeight: el.fontWeight || 400, textAlign: el.type === 'sticky' ? 'center' : el.align || 'left' }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onChange={(e) => {
+        const text = e.target.value;
+        value.current = text;
+        const patch: ElementPatch = { id: el.id, text };
+        if (autoGrow) patch.h = heightFor(text);
+        patchElements([patch], { live: true });
+      }}
+      onBlur={finish}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
+          e.preventDefault();
+          finish();
+        }
+      }}
+    />
+  );
+}
+
+export const ElementView = memo(ElementViewInner, (a, b) => {
+  const zoomMatters = a.el.type === 'frame' || (a.el.locked && a.selected);
+  return (
+    a.el === b.el &&
+    a.selected === b.selected &&
+    a.editing === b.editing &&
+    a.isHost === b.isHost &&
+    (!zoomMatters || a.zoom === b.zoom) &&
+    !!a.vote === !!b.vote &&
+    a.vote?.active === b.vote?.active &&
+    a.vote?.mine === b.vote?.mine &&
+    a.vote?.total === b.vote?.total &&
+    a.vote?.ended === b.vote?.ended
+  );
+});

@@ -1,0 +1,656 @@
+// Бесконечная доска: панорама, масштаб, выделение, перетаскивание, создание элементов.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { BoardElement, ElementPatch } from '../../shared/types.ts';
+import { DEFAULT_STICKY, ROOM_COLORS } from '../../shared/palette.ts';
+import { randomId } from '../lib/identity.ts';
+import {
+  addElements,
+  api,
+  board,
+  canEdit,
+  hideCursor,
+  nextZ,
+  patchElements,
+  sendCursor,
+  useMe,
+} from '../state/board.ts';
+import { toast, ui } from '../state/ui.ts';
+import { cancelFly, panBy, screenToWorld, setCamera, view, zoomAt, type Camera } from '../state/view.ts';
+import { ElementView, type VoteProps } from './ElementView.tsx';
+import { Cursors } from './Cursors.tsx';
+import { askText } from '../ui/Dialogs.tsx';
+import { ContextToolbar } from './ContextToolbar.tsx';
+
+type Handle = 'nw' | 'ne' | 'sw' | 'se';
+
+type Gesture =
+  | { kind: 'pan'; sx: number; sy: number; cam: Camera }
+  | { kind: 'pending'; sx: number; sy: number; cam: Camera; elId: string | null; shift: boolean }
+  | { kind: 'marquee'; wx: number; wy: number; shift: boolean; base: string[] }
+  | {
+      kind: 'move';
+      ids: string[];
+      start: Map<string, { x: number; y: number }>;
+      wx: number;
+      wy: number;
+      sx: number;
+      sy: number;
+      moved: boolean;
+      prev: ElementPatch[];
+      dot: BoardElement | null;
+      clickId: string;
+      wasSelected: boolean;
+      shift: boolean;
+    }
+  | { kind: 'resize'; id: string; handle: Handle; orig: BoardElement; wx: number; wy: number; prev: ElementPatch[] }
+  | { kind: 'pinch'; d0: number; cam: Camera; mx: number; my: number };
+
+const STICKY = 200;
+const DRAG_THRESHOLD = 4;
+
+function contains(outer: BoardElement, inner: BoardElement) {
+  return inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
+}
+
+/** Порядок отрисовки: рамки снизу, затем по z. */
+function sortElements(els: Record<string, BoardElement>): BoardElement[] {
+  return Object.values(els).sort((a, b) => (a.type === 'frame' ? 0 : 1) - (b.type === 'frame' ? 0 : 1) || a.z - b.z);
+}
+
+export function Canvas() {
+  const ref = useRef<HTMLDivElement>(null);
+  const camera = view.use((s) => s.camera);
+  const elements = board.use((s) => s.elements);
+  const vote = board.use((s) => s.vote);
+  const rooms = board.use((s) => s.rooms);
+  const participants = board.use((s) => s.participants);
+  const meP = useMe();
+  const isHost = !!meP?.isHost;
+  const selection = ui.use((s) => s.selection);
+  const editingId = ui.use((s) => s.editingId);
+  const tool = ui.use((s) => s.tool);
+  const spaceDown = ui.use((s) => s.spaceDown);
+  const linkingRoomId = ui.use((s) => s.linkingRoomId);
+
+  const gesture = useRef<Gesture | null>(null);
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const [panning, setPanning] = useState(false);
+
+  const sorted = useMemo(() => sortElements(elements), [elements]);
+  const selSet = useMemo(() => new Set(selection), [selection]);
+
+  // ── голосование: какие стикеры в зоне и сколько голосов ──
+  const voteFor = useMemo(() => {
+    if (!vote) return null;
+    const scope = vote.settings.scopeFrameId ? elements[vote.settings.scopeFrameId] : null;
+    return (el: BoardElement): VoteProps | null => {
+      if (el.type !== 'sticky') return null;
+      const total0 = vote.totals ? vote.totals[el.id] || 0 : 0;
+      // Пустые заготовки шаблона в голосовании не участвуют (если голосов на них уже нет).
+      if (!(el.text || '').trim() && !total0 && !vote.mine[el.id]) return null;
+      if (scope) {
+        const cx = el.x + el.w / 2;
+        const cy = el.y + el.h / 2;
+        if (cx < scope.x || cx > scope.x + scope.w || cy < scope.y || cy > scope.y + scope.h) return null;
+      }
+      const total = vote.totals ? vote.totals[el.id] || 0 : null;
+      if (vote.status === 'ended' && !total) return null;
+      return { active: vote.status === 'active', mine: vote.mine[el.id] || 0, total, ended: vote.status === 'ended' };
+    };
+  }, [vote, elements]);
+
+  const local = (e: { clientX: number; clientY: number }) => {
+    const r = ref.current!.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+
+  // ── создание элементов ──
+  const zoneColorAt = useCallback((wx: number, wy: number): string | null => {
+    const els = sortElements(board.get().elements);
+    for (let i = els.length - 1; i >= 0; i--) {
+      const e = els[i];
+      if (e.stickyColor && wx >= e.x && wx <= e.x + e.w && wy >= e.y && wy <= e.y + e.h) return e.stickyColor;
+    }
+    return null;
+  }, []);
+
+  const createAt = useCallback(
+    (kind: 'sticky' | 'text' | 'shape' | 'frame', wx: number, wy: number) => {
+      const myId = board.get().myId || undefined;
+      let el: BoardElement;
+      if (kind === 'sticky') {
+        el = {
+          id: randomId(), type: 'sticky', x: Math.round(wx - STICKY / 2), y: Math.round(wy - STICKY / 2), w: STICKY, h: STICKY, z: nextZ(),
+          color: zoneColorAt(wx, wy) || ui.get().stickyColor || DEFAULT_STICKY, text: '', authorId: myId,
+        };
+      } else if (kind === 'text') {
+        el = { id: randomId(), type: 'text', x: Math.round(wx), y: Math.round(wy - 17), w: 360, h: 34, z: nextZ(), text: '', fontSize: 24, textColor: '#050038', authorId: myId };
+      } else if (kind === 'shape') {
+        el = {
+          id: randomId(), type: 'shape', x: Math.round(wx - 120), y: Math.round(wy - 80), w: 240, h: 160, z: nextZ(), text: '', color: '#E9EEFF',
+          radius: 16, fontSize: 18, align: 'center', vAlign: 'middle', authorId: myId,
+        };
+      } else {
+        const n = Object.values(board.get().elements).filter((e) => e.type === 'frame').length + 1;
+        el = { id: randomId(), type: 'frame', x: Math.round(wx - 800), y: Math.round(wy - 470), w: 1600, h: 940, z: nextZ(), color: '#FFFFFF', title: `Рамка ${n}` };
+      }
+      addElements([el]);
+      ui.set({ selection: [el.id], editingId: kind === 'frame' ? null : el.id, tool: 'select' });
+    },
+    [zoneColorAt],
+  );
+
+  // Браузер может прокрутить контейнер доски, когда фокус уходит на поле или кнопку у края.
+  // Тогда клики попадают мимо — возвращаем прокрутку на место.
+  useEffect(() => {
+    const node = ref.current!;
+    const reset = () => {
+      if (node.scrollLeft || node.scrollTop) {
+        node.scrollLeft = 0;
+        node.scrollTop = 0;
+      }
+    };
+    node.addEventListener('scroll', reset);
+    return () => node.removeEventListener('scroll', reset);
+  }, []);
+
+  // ── колесо и жесты трекпада ──
+  useEffect(() => {
+    const node = ref.current!;
+    const onWheel = (e: WheelEvent) => {
+      if ((e.target as HTMLElement).closest('.no-canvas-wheel')) return;
+      e.preventDefault();
+      const p = local(e);
+      if (e.ctrlKey || e.metaKey) {
+        const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+        zoomAt(p.x, p.y, Math.exp(-delta * 0.0045));
+      } else {
+        const k = e.deltaMode === 1 ? 16 : 1;
+        if (e.shiftKey && !e.deltaX) panBy(-e.deltaY * k, 0);
+        else panBy(-e.deltaX * k, -e.deltaY * k);
+      }
+    };
+    let gScale = 1;
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+      gScale = 1;
+    };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      const ge = e as Event & { scale: number; clientX: number; clientY: number };
+      const p = local(ge);
+      zoomAt(p.x, p.y, ge.scale / gScale);
+      gScale = ge.scale;
+    };
+    node.addEventListener('wheel', onWheel, { passive: false });
+    node.addEventListener('gesturestart', onGestureStart);
+    node.addEventListener('gesturechange', onGestureChange);
+    return () => {
+      node.removeEventListener('wheel', onWheel);
+      node.removeEventListener('gesturestart', onGestureStart);
+      node.removeEventListener('gesturechange', onGestureChange);
+    };
+  }, []);
+
+  // ── указатель ──
+  const onPointerDown = (e: React.PointerEvent) => {
+    if ((e.target as HTMLElement).closest('.ui-layer')) return;
+    const node = ref.current!;
+    const p = local(e);
+    pointers.current.set(e.pointerId, p);
+    cancelFly();
+
+    // Два пальца на сенсорном экране — масштаб.
+    if (pointers.current.size === 2) {
+      // Первый палец что-то тянул — отменяем это, иначе останется полуготовое действие.
+      const g0 = gesture.current;
+      if (g0?.kind === 'move' && g0.dot) {
+        const id = g0.dot.id;
+        board.set((st) => {
+          const n = { ...st.elements };
+          delete n[id];
+          return { elements: n };
+        });
+      } else if ((g0?.kind === 'move' && g0.moved) || g0?.kind === 'resize') {
+        patchElements(g0.prev, { record: false });
+      }
+      if (g0?.kind === 'marquee') setMarquee(null);
+      setPanning(false);
+      const [a, b] = [...pointers.current.values()];
+      gesture.current = { kind: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y), cam: view.get().camera, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+      return;
+    }
+    if (pointers.current.size > 2) return;
+
+    try {
+      node.setPointerCapture(e.pointerId);
+    } catch {
+      /* указатель уже отпущен */
+    }
+    const w = screenToWorld(p.x, p.y);
+    const target = (e.target as HTMLElement).closest('[data-id]') as HTMLElement | null;
+    const targetId = target?.dataset.id || null;
+    const els = board.get().elements;
+    const el = targetId ? els[targetId] : undefined;
+
+    // Закончить редактирование текста кликом мимо.
+    if (ui.get().editingId && ui.get().editingId !== targetId) ui.set({ editingId: null });
+
+    if (e.button === 1 || e.button === 2 || ui.get().tool === 'hand' || ui.get().spaceDown) {
+      gesture.current = { kind: 'pan', sx: p.x, sy: p.y, cam: view.get().camera };
+      setPanning(true);
+      return;
+    }
+    if (e.button !== 0) return;
+
+    // Привязка области к комнате.
+    if (ui.get().linkingRoomId) {
+      const roomId = ui.get().linkingRoomId!;
+      const pick = el || findAreaAt(w.x, w.y);
+      ui.set({ linkingRoomId: null });
+      if (pick) {
+        void api.rooms({ type: 'setArea', roomId, areaId: pick.id }).then((r) => r.ok && toast('Область комнаты привязана', 'success'));
+      }
+      return;
+    }
+
+    const t = ui.get().tool;
+    if (t === 'sticky' || t === 'text' || t === 'shape' || t === 'frame') {
+      createAt(t, w.x, w.y);
+      return;
+    }
+
+    // Ручка изменения размера.
+    const handle = (e.target as HTMLElement).closest('[data-handle]') as HTMLElement | null;
+    if (handle) {
+      const id = ui.get().selection[0];
+      const orig = els[id];
+      if (orig) {
+        gesture.current = {
+          kind: 'resize', id, handle: handle.dataset.handle as Handle, orig, wx: w.x, wy: w.y,
+          prev: [{ id, x: orig.x, y: orig.y, w: orig.w, h: orig.h }],
+        };
+      }
+      return;
+    }
+
+    // Фасилитатор нажимает плашку таймера — таймер стартует.
+    if (el?.timerMin && meP?.isHost && !e.shiftKey) {
+      gesture.current = { kind: 'pending', sx: p.x, sy: p.y, cam: view.get().camera, elId: el.id, shift: false };
+      return;
+    }
+
+    // Лоток с кружками: берём новый кружок и сразу тянем.
+    if (el?.type === 'dispenser' && !(meP?.isHost && e.altKey)) {
+      const pad = el.spawn === 'sticky';
+      const size = pad ? STICKY : 30;
+      const dot: BoardElement = pad
+        ? { id: randomId(), type: 'sticky', x: Math.round(w.x - size / 2), y: Math.round(w.y - size / 2), w: size, h: size, z: nextZ(), color: el.color, text: '', authorId: meP?.id }
+        : { id: randomId(), type: 'dot', x: Math.round(w.x - size / 2), y: Math.round(w.y - size / 2), w: size, h: size, z: nextZ(), color: el.color, authorId: meP?.id };
+      board.set((s) => ({ elements: { ...s.elements, [dot.id]: dot } }));
+      gesture.current = {
+        kind: 'move', ids: [dot.id], start: new Map([[dot.id, { x: dot.x, y: dot.y }]]), wx: w.x, wy: w.y, sx: p.x, sy: p.y,
+        moved: false, prev: [], dot, clickId: dot.id, wasSelected: false, shift: false,
+      };
+      ui.set({ selection: [] });
+      return;
+    }
+
+    if (el && canEdit(el) && !el.locked) {
+      let sel = ui.get().selection;
+      const wasSelected = sel.includes(el.id);
+      if (e.shiftKey) sel = wasSelected ? sel : [...sel, el.id];
+      else if (!wasSelected) sel = [el.id];
+      ui.set({ selection: sel });
+      // Двигаем выделенное; у рамки — вместе с содержимым.
+      const movable = sel.map((id) => els[id]).filter((x): x is BoardElement => !!x && canEdit(x) && !x.locked);
+      const ids = new Set(movable.map((x) => x.id));
+      for (const f of movable.filter((x) => x.type === 'frame')) {
+        for (const c of Object.values(els)) if (c.type !== 'frame' && contains(f, c)) ids.add(c.id);
+      }
+      const start = new Map<string, { x: number; y: number }>();
+      for (const id of ids) start.set(id, { x: els[id].x, y: els[id].y });
+      gesture.current = {
+        kind: 'move', ids: [...ids], start, wx: w.x, wy: w.y, sx: p.x, sy: p.y, moved: false,
+        prev: [...ids].map((id) => ({ id, x: els[id].x, y: els[id].y })), dot: null, clickId: el.id, wasSelected, shift: e.shiftKey,
+      };
+      return;
+    }
+
+    if (e.shiftKey) {
+      gesture.current = { kind: 'marquee', wx: w.x, wy: w.y, shift: true, base: ui.get().selection };
+      setMarquee({ x: w.x, y: w.y, w: 0, h: 0 });
+      return;
+    }
+    gesture.current = { kind: 'pending', sx: p.x, sy: p.y, cam: view.get().camera, elId: el?.id || null, shift: false };
+  };
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    const p = local(e);
+    if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, p);
+    const w = screenToWorld(p.x, p.y);
+    if (e.pointerType !== 'touch') sendCursor(w.x, w.y);
+    const g = gesture.current;
+    if (!g) return;
+
+    if (g.kind === 'pinch') {
+      if (pointers.current.size < 2) return;
+      const [a, b] = [...pointers.current.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      const zoom = Math.min(4, Math.max(0.03, g.cam.zoom * (d / Math.max(1, g.d0))));
+      const k = zoom / g.cam.zoom;
+      setCamera({ zoom, x: mx - (g.mx - g.cam.x) * k, y: my - (g.my - g.cam.y) * k });
+      return;
+    }
+    if (g.kind === 'pan') {
+      setCamera({ ...g.cam, x: g.cam.x + p.x - g.sx, y: g.cam.y + p.y - g.sy });
+      return;
+    }
+    if (g.kind === 'pending') {
+      if (Math.hypot(p.x - g.sx, p.y - g.sy) > DRAG_THRESHOLD) {
+        gesture.current = { kind: 'pan', sx: g.sx, sy: g.sy, cam: g.cam };
+        setPanning(true);
+        setCamera({ ...g.cam, x: g.cam.x + p.x - g.sx, y: g.cam.y + p.y - g.sy });
+      }
+      return;
+    }
+    if (g.kind === 'marquee') {
+      setMarquee({ x: Math.min(g.wx, w.x), y: Math.min(g.wy, w.y), w: Math.abs(w.x - g.wx), h: Math.abs(w.y - g.wy) });
+      return;
+    }
+    if (g.kind === 'move') {
+      if (!g.moved && Math.hypot(p.x - g.sx, p.y - g.sy) < DRAG_THRESHOLD) return;
+      g.moved = true;
+      const dx = w.x - g.wx;
+      const dy = w.y - g.wy;
+      if (g.dot) {
+        const s = g.start.get(g.dot.id)!;
+        board.set((st) => {
+          const d = st.elements[g.dot!.id];
+          return d ? { elements: { ...st.elements, [d.id]: { ...d, x: Math.round(s.x + dx), y: Math.round(s.y + dy) } } } : {};
+        });
+        return;
+      }
+      patchElements(
+        g.ids.map((id) => {
+          const s = g.start.get(id)!;
+          return { id, x: Math.round(s.x + dx), y: Math.round(s.y + dy) };
+        }),
+        { live: true },
+      );
+      return;
+    }
+    if (g.kind === 'resize') {
+      const o = g.orig;
+      const dx = w.x - g.wx;
+      const dy = w.y - g.wy;
+      let { x, y, w: ww, h: hh } = o;
+      const min = o.type === 'text' ? 40 : 30;
+      if (g.handle.includes('e')) ww = Math.max(min, o.w + dx);
+      if (g.handle.includes('s')) hh = Math.max(min, o.h + dy);
+      if (g.handle.includes('w')) {
+        ww = Math.max(min, o.w - dx);
+        x = o.x + o.w - ww;
+      }
+      if (g.handle.includes('n')) {
+        hh = Math.max(min, o.h - dy);
+        y = o.y + o.h - hh;
+      }
+      if (o.type === 'sticky' && !e.shiftKey) {
+        // Стикер остаётся квадратным; Shift — свободно.
+        const s = Math.max(ww, hh);
+        if (g.handle.includes('w')) x = o.x + o.w - s;
+        if (g.handle.includes('n')) y = o.y + o.h - s;
+        ww = hh = s;
+      }
+      patchElements([{ id: o.id, x: Math.round(x), y: Math.round(y), w: Math.round(ww), h: Math.round(hh) }], { live: true });
+    }
+  };
+
+  const endGesture = (e: React.PointerEvent, cancelled = false) => {
+    pointers.current.delete(e.pointerId);
+    const g = gesture.current;
+    if (!g) return;
+    if (g.kind === 'pinch') {
+      if (pointers.current.size < 2) gesture.current = null;
+      return;
+    }
+    gesture.current = null;
+    setPanning(false);
+    const els = board.get().elements;
+
+    if (g.kind === 'pending') {
+      if (cancelled) return;
+      const el = g.elId ? els[g.elId] : undefined;
+      if (el?.timerMin && meP?.isHost) {
+        void api.timer({ type: 'start', durationMs: el.timerMin * 60_000 }).then((r) => r.ok && toast(`Таймер: ${el.timerMin} мин`, 'success'));
+        return;
+      }
+      // Клик по закреплённому элементу: фасилитатор его выделяет (чтобы открепить), остальные — снимают выделение.
+      ui.set({ selection: el && meP?.isHost ? [el.id] : [] });
+      return;
+    }
+    if (g.kind === 'marquee') {
+      setMarquee(null);
+      const w = screenToWorld(local(e).x, local(e).y);
+      const r = { x: Math.min(g.wx, w.x), y: Math.min(g.wy, w.y), w: Math.abs(w.x - g.wx), h: Math.abs(w.y - g.wy) };
+      if (r.w < 2 && r.h < 2) return;
+      const picked = Object.values(els)
+        .filter((x) => !x.locked && canEdit(x) && x.x >= r.x && x.y >= r.y && x.x + x.w <= r.x + r.w && x.y + x.h <= r.y + r.h)
+        .map((x) => x.id);
+      ui.set({ selection: [...new Set([...g.base, ...picked])] });
+      return;
+    }
+    if (g.kind === 'move') {
+      if (g.dot) {
+        const d = els[g.dot.id];
+        if (!d) return;
+        if (cancelled) {
+          board.set((st) => {
+            const next = { ...st.elements };
+            delete next[d.id];
+            return { elements: next };
+          });
+          return;
+        }
+        // Кружок появился локально — теперь отправляем его всем одной операцией.
+        board.set((st) => {
+          const next = { ...st.elements };
+          delete next[d.id];
+          return { elements: next };
+        });
+        if (d.type === 'sticky') {
+          // Просто нажали на стопку — кладём стикер рядом, справа от неё, лесенкой.
+          let placed = d;
+          if (!g.moved) {
+            const src = Object.values(els).find((x) => x.type === 'dispenser' && x.spawn === 'sticky' && d.x + d.w / 2 >= x.x && d.x + d.w / 2 <= x.x + x.w && d.y + d.h / 2 >= x.y - 10 && d.y + d.h / 2 <= x.y + x.h + 10);
+            if (src) {
+              // Справа от стопки или под ней — где стикер целиком помещается в зону для стикеров.
+              const fits = (x: number, y: number) =>
+                Object.values(els).some((z) => z.stickyColor && x >= z.x && x + d.w <= z.x + z.w && y >= z.y && y + d.h <= z.y + z.h);
+              const spots = [
+                { x: src.x + src.w + 40, y: src.y + src.h - d.h, dx: 16, dy: -16 },
+                { x: src.x, y: src.y + src.h + 40, dx: 16, dy: 16 },
+              ];
+              const s = spots.find((c) => fits(c.x, c.y)) ?? spots[0];
+              let n = 0;
+              while (n < 12 && Object.values(els).some((x) => x.type === 'sticky' && x.id !== d.id && Math.abs(x.x - (s.x + n * s.dx)) < 8 && Math.abs(x.y - (s.y + n * s.dy)) < 8)) n++;
+              placed = { ...d, x: s.x + n * s.dx, y: s.y + n * s.dy };
+            }
+          }
+          addElements([placed]);
+          ui.set({ selection: [placed.id], editingId: placed.id });
+          return;
+        }
+        addElements([d]);
+        return;
+      }
+      if (!g.moved) {
+        // Клик без движения по уже выделенному элементу в группе — оставить только его.
+        if (g.wasSelected && !g.shift && ui.get().selection.length > 1) ui.set({ selection: [g.clickId] });
+        if (g.wasSelected && g.shift) ui.set({ selection: ui.get().selection.filter((id) => id !== g.clickId) });
+        return;
+      }
+      const final = g.ids.filter((id) => els[id]).map((id) => ({ id, x: els[id].x, y: els[id].y }));
+      if (cancelled) {
+        patchElements(g.prev, { record: false });
+        return;
+      }
+      patchElements(final, { prev: g.prev });
+      return;
+    }
+    if (g.kind === 'resize') {
+      const el = els[g.id];
+      if (!el) return;
+      if (cancelled) {
+        patchElements(g.prev, { record: false });
+        return;
+      }
+      patchElements([{ id: el.id, x: el.x, y: el.y, w: el.w, h: el.h }], { prev: g.prev });
+    }
+  };
+
+  const onDoubleClick = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('.ui-layer')) return;
+    const p = local(e);
+    const w = screenToWorld(p.x, p.y);
+    // Канва захватывает указатель при нажатии, поэтому dblclick приходит на неё саму —
+    // элемент под курсором ищем по координатам.
+    const hit = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+    if (hit?.closest('.ui-layer')) return;
+    const target = hit?.closest('[data-id]') as HTMLElement | null;
+    const el = target?.dataset.id ? board.get().elements[target.dataset.id] : undefined;
+    if (el?.type === 'frame' && meP?.isHost) {
+      void askText({ title: 'Название рамки', value: el.title || '', placeholder: 'Например, 03 · Health Check' }).then((title) => {
+        if (title !== null && title.trim()) patchElements([{ id: el.id, title: title.trim() }]);
+      });
+      return;
+    }
+    if (el && (el.type === 'sticky' || el.type === 'text' || el.type === 'shape') && canEdit(el) && !el.locked) {
+      ui.set({ selection: [el.id], editingId: el.id });
+      return;
+    }
+    if (el?.type === 'dot' || el?.type === 'dispenser' || el?.timerMin) return;
+    // Двойной клик по пустому месту или по фону шаблона — новый стикер.
+    createAt('sticky', w.x, w.y);
+  };
+
+  function findAreaAt(wx: number, wy: number): BoardElement | null {
+    const els = sortElements(board.get().elements);
+    for (let i = els.length - 1; i >= 0; i--) {
+      const e = els[i];
+      if (e.type === 'shape' && wx >= e.x && wx <= e.x + e.w && wy >= e.y && wy <= e.y + e.h) return e;
+    }
+    return null;
+  }
+
+  // ── выделение: рамка и ручки ──
+  const selBox = useMemo(() => {
+    const items = selection.map((id) => elements[id]).filter(Boolean) as BoardElement[];
+    if (!items.length) return null;
+    const x1 = Math.min(...items.map((i) => i.x));
+    const y1 = Math.min(...items.map((i) => i.y));
+    const x2 = Math.max(...items.map((i) => i.x + i.w));
+    const y2 = Math.max(...items.map((i) => i.y + i.h));
+    const single = items.length === 1 ? items[0] : null;
+    const resizable = !!single && !single.locked && canEdit(single) && single.type !== 'dot' && single.type !== 'dispenser';
+    return { x: x1, y: y1, w: x2 - x1, h: y2 - y1, resizable, items };
+  }, [selection, elements, meP]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── области комнат ──
+  const myRoom = meP?.roomId ? rooms.rooms.find((r) => r.id === meP.roomId) : null;
+  const roomAreas = useMemo(() => {
+    if (rooms.status !== 'open') return [];
+    return rooms.rooms
+      .map((r, i) => {
+        const a = r.areaId ? elements[r.areaId] : undefined;
+        if (!a) return null;
+        const inside = Object.values(participants).filter((p) => p.online && p.roomId === r.id);
+        return { room: r, area: a, color: r.color || ROOM_COLORS[i % ROOM_COLORS.length], inside };
+      })
+      .filter(Boolean) as { room: (typeof rooms.rooms)[number]; area: BoardElement; color: string; inside: typeof participants[string][] }[];
+  }, [rooms, elements, participants]);
+
+  const gridSize = 24 * camera.zoom;
+  const showGrid = gridSize >= 6;
+  const cursorClass = panning
+    ? 'is-panning'
+    : tool === 'hand' || spaceDown
+      ? 'is-hand'
+      : linkingRoomId || tool !== 'select'
+        ? 'is-crosshair'
+        : '';
+
+  return (
+    <div
+      ref={ref}
+      className={`canvas ${cursorClass}`}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={(e) => endGesture(e)}
+      onPointerCancel={(e) => endGesture(e, true)}
+      onPointerLeave={() => hideCursor()}
+      onDoubleClick={onDoubleClick}
+      onContextMenu={(e) => e.preventDefault()}
+      style={
+        showGrid
+          ? {
+              backgroundSize: `${gridSize}px ${gridSize}px`,
+              backgroundPosition: `${camera.x}px ${camera.y}px`,
+            }
+          : { backgroundImage: 'none' }
+      }
+    >
+      <div className="world" style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})` }}>
+        {sorted.map((el) => (
+          <ElementView
+            key={el.id}
+            el={el}
+            selected={selSet.has(el.id)}
+            editing={editingId === el.id}
+            isHost={isHost}
+            zoom={camera.zoom}
+            vote={voteFor ? voteFor(el) : null}
+          />
+        ))}
+        {roomAreas.map(({ room, area, color, inside }) => (
+          <div
+            key={room.id}
+            className={`room-area${myRoom?.id === room.id ? ' is-mine' : ''}`}
+            style={{ left: area.x - 6, top: area.y - 6, width: area.w + 12, height: area.h + 12, borderColor: color, borderWidth: Math.max(3, 3 / camera.zoom) }}
+          >
+            {/* Ярлык не шире самой области: при сильном отдалении он закрыл бы доску. */}
+            {area.w * camera.zoom >= 70 && (
+              <span className="room-area-tag" style={{ background: color, transform: `scale(${1 / camera.zoom})`, maxWidth: area.w * camera.zoom + 12 }}>
+                {room.name}
+                {inside.length > 0 && ` · ${inside.length}`}
+                {myRoom?.id === room.id && ' · вы здесь'}
+              </span>
+            )}
+          </div>
+        ))}
+        {marquee && <div className="marquee" style={{ left: marquee.x, top: marquee.y, width: marquee.w, height: marquee.h, borderWidth: 1 / camera.zoom }} />}
+      </div>
+
+      {selBox && !editingId && (
+        <div
+          className="sel-box"
+          style={{
+            left: selBox.x * camera.zoom + camera.x - 1,
+            top: selBox.y * camera.zoom + camera.y - 1,
+            width: selBox.w * camera.zoom + 2,
+            height: selBox.h * camera.zoom + 2,
+          }}
+        >
+          {selBox.resizable &&
+            (['nw', 'ne', 'sw', 'se'] as Handle[]).map((h) => <span key={h} className={`sel-handle h-${h}`} data-handle={h} />)}
+        </div>
+      )}
+      {selBox && !editingId && <ContextToolbar items={selBox.items} box={selBox} camera={camera} />}
+      <Cursors />
+    </div>
+  );
+}

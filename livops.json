@@ -1,0 +1,8 @@
+{
+  "kind": "web",
+  "install": "npm ci",
+  "build": "npm run build",
+  "start": "npm start",
+  "healthPath": "/api/health",
+  "memory": 512
+}
