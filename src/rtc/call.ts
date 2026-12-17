@@ -29,8 +29,33 @@ const peers = new Map<string, Peer>();
 let iceServers: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
 let configLoaded = false;
 let audioCtx: AudioContext | null = null;
-/** Индикаторы речи по соединению (socketId или 'self') — у одного человека их может быть несколько. */
+/** Индикатор своей речи — по микрофону. Чужую речь меряем по статистике соединения, без обработки звука. */
 const analysers = new Map<string, { an: AnalyserNode; userId: string }>();
+/** Кто из собеседников сейчас говорит — по уровню входящего звука. */
+const remoteSpeaking = new Map<string, boolean>();
+
+// Качество голоса: Opus до 64 кбит/с, моно, с исправлением потерь; тишину не вырезаем,
+// чтобы не съедались начала слов.
+const VOICE_BPS = 64000;
+// Запас приёмного буфера: сглаживает скачки Wi‑Fi, чтобы слова не рвались на куски.
+const JITTER_TARGET_MS = 60;
+
+/**
+ * Каждый шлёт свой голос каждому собеседнику отдельно, поэтому с ростом звонка битрейт снижаем,
+ * чтобы не забить канал на отправку (иначе обрывы вернутся).
+ */
+function voiceBps(): number {
+  const n = peers.size;
+  return n <= 1 ? 64000 : n <= 3 ? 40000 : 24000;
+}
+
+// Chrome считает в пределе отправки и заголовки пакетов (~29 кбит/с при 50 пакетах в секунду):
+// без этого запаса голос сжимался бы почти втрое.
+const PACKET_OVERHEAD_BPS = 29000;
+
+function retuneAll() {
+  for (const p of peers.values()) if (p.pc.connectionState === 'connected') void tuneSender(p.pc);
+}
 /** Растёт при выходе из звонка: запоздавший ответ сервера на старый вход не создаёт соединений. */
 let gen = 0;
 let meterTimer = 0;
@@ -97,7 +122,7 @@ function trackMeter(key: string, userId: string, stream: MediaStream) {
     an.fftSize = 512;
     src.connect(an);
     analysers.set(key, { an, userId });
-    if (!meterTimer) meterTimer = window.setInterval(measure, 160);
+    ensureMeter();
   } catch {
     /* индикатор речи — необязательная часть */
   }
@@ -115,6 +140,7 @@ function measure() {
     }
     if (Math.sqrt(sum / buf.length) > 0.035) next[userId] = true;
   }
+  for (const p of peers.values()) if (remoteSpeaking.get(p.socketId)) next[p.userId] = true;
   const myId = board.get().myId;
   if (myId && !call.get().micOn) delete next[myId];
   const prev = call.get().speaking;
@@ -122,10 +148,134 @@ function measure() {
   if (changed) call.set({ speaking: next });
 }
 
+/** Уровень речи собеседников — из статистики входящего звука (работает и в Safari). */
+const lastEnergy = new Map<string, { e: number; d: number }>();
+let remoteBusy = false;
+async function measureRemote() {
+  if (remoteBusy) return;
+  remoteBusy = true;
+  try {
+    await Promise.all([...peers.values()].map(measurePeer));
+  } finally {
+    remoteBusy = false;
+  }
+}
+
+async function measurePeer(p: Peer) {
+  try {
+    const rcv = p.pc.getReceivers().find((x) => x.track?.kind === 'audio');
+    if (!rcv) return;
+    const r = await rcv.getStats();
+    // Пока ждали, собеседник мог уйти — старые данные не записываем.
+    if (peers.get(p.socketId) !== p) return;
+    let level: number | null = null;
+    r.forEach((st) => {
+      if (st.type !== 'inbound-rtp' || st.kind !== 'audio') return;
+      if (typeof st.totalAudioEnergy === 'number' && typeof st.totalSamplesDuration === 'number') {
+        const prev = lastEnergy.get(p.socketId);
+        lastEnergy.set(p.socketId, { e: st.totalAudioEnergy, d: st.totalSamplesDuration });
+        if (prev && st.totalSamplesDuration > prev.d) {
+          level = Math.sqrt((st.totalAudioEnergy - prev.e) / (st.totalSamplesDuration - prev.d));
+        }
+      } else if (typeof st.audioLevel === 'number') {
+        level = st.audioLevel;
+      }
+    });
+    remoteSpeaking.set(p.socketId, level !== null && level > 0.03);
+  } catch {
+    /* соединение закрылось */
+  }
+}
+
+function ensureMeter() {
+  if (!meterTimer) {
+    meterTimer = window.setInterval(() => {
+      measure();
+      void measureRemote();
+    }, 200);
+  }
+}
+
+/** Просим собеседника слать нам Opus в высоком качестве с исправлением потерь (параметры в его описании соединения). */
+function tuneOpus(sdp: string): string {
+  const m = sdp.match(/a=rtpmap:(\d+) opus\/48000/i);
+  if (!m) return sdp;
+  const pt = m[1];
+  const want: Record<string, string> = {
+    useinbandfec: '1',
+    usedtx: '0',
+    stereo: '0',
+    'sprop-stereo': '0',
+    maxaveragebitrate: String(VOICE_BPS),
+    maxplaybackrate: '48000',
+  };
+  const line = new RegExp(`^a=fmtp:${pt} (.*)$`, 'm');
+  if (!line.test(sdp)) {
+    const params = Object.entries(want)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(';');
+    return sdp.replace(new RegExp(`^(a=rtpmap:${pt} opus/48000.*)$`, 'mi'), `$1\r\na=fmtp:${pt} ${params}`);
+  }
+  return sdp.replace(line, (_all, params: string) => {
+    const map = new Map<string, string>();
+    for (const kv of params.split(';')) {
+      const [k, v] = kv.split('=');
+      if (k?.trim()) map.set(k.trim(), (v ?? '').trim());
+    }
+    for (const [k, v] of Object.entries(want)) map.set(k, v);
+    return `a=fmtp:${pt} ${[...map].map(([k, v]) => `${k}=${v}`).join(';')}`;
+  });
+}
+
+function remoteDesc(d: RTCSessionDescriptionInit): RTCSessionDescriptionInit {
+  return d.sdp ? { type: d.type, sdp: tuneOpus(d.sdp) } : d;
+}
+
+/**
+ * RED — каждый пакет несёт и предыдущий кусок звука: потерянный пакет восстанавливается без дыры.
+ * Так делает Google Meet. Где браузер RED не знает, остаётся обычный Opus.
+ */
+function preferRed(pc: RTCPeerConnection) {
+  try {
+    const caps = RTCRtpReceiver.getCapabilities?.('audio');
+    if (!caps) return;
+    const isRed = (c: RTCRtpCodec) => c.mimeType.toLowerCase() === 'audio/red';
+    const isOpus = (c: RTCRtpCodec) => c.mimeType.toLowerCase() === 'audio/opus';
+    const red = caps.codecs.filter(isRed);
+    const opus = caps.codecs.filter(isOpus);
+    if (!red.length || !opus.length) return;
+    const order = [...red, ...opus, ...caps.codecs.filter((c) => !isRed(c) && !isOpus(c))];
+    for (const t of pc.getTransceivers()) {
+      if (t.receiver.track?.kind === 'audio' && typeof t.setCodecPreferences === 'function') t.setCodecPreferences(order);
+    }
+  } catch {
+    /* не поддерживается — работает обычный Opus */
+  }
+}
+
+/** Голосу — высокий приоритет в сети и полный битрейт. */
+async function tuneSender(pc: RTCPeerConnection) {
+  for (const sender of pc.getSenders()) {
+    if (sender.track?.kind !== 'audio') continue;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings?.length) continue;
+      const enc = params.encodings[0] as RTCRtpEncodingParameters & { priority?: string; networkPriority?: string };
+      enc.maxBitrate = voiceBps() + PACKET_OVERHEAD_BPS;
+      enc.priority = 'high';
+      enc.networkPriority = 'high';
+      await sender.setParameters(params);
+    } catch {
+      /* браузер не дал поменять — остаются настройки по умолчанию */
+    }
+  }
+}
+
 function createPeer(socketId: string, userId: string, initiator: boolean): Peer {
   const pc = new RTCPeerConnection({ iceServers });
   const audio = new Audio();
   audio.autoplay = true;
+  audio.setAttribute('playsinline', '');
   const peer: Peer = { socketId, userId, pc, audio, initiator, pendingIce: [] };
   if (localStream) for (const t of localStream.getTracks()) pc.addTrack(t, localStream);
   // Без микрофона всё равно принимаем звук остальных.
@@ -134,6 +284,14 @@ function createPeer(socketId: string, userId: string, initiator: boolean): Peer 
     if (e.candidate) getSocket()?.emit('rtc:signal', { to: socketId, data: { candidate: e.candidate.toJSON() } });
   };
   pc.ontrack = (e) => {
+    // Небольшой запас буфера: скачки сети не превращаются в обрывы слов.
+    const rcv = e.receiver as unknown as Record<string, unknown>;
+    try {
+      if ('jitterBufferTarget' in rcv) rcv.jitterBufferTarget = JITTER_TARGET_MS;
+      else if ('playoutDelayHint' in rcv) rcv.playoutDelayHint = JITTER_TARGET_MS / 1000;
+    } catch {
+      /* не поддерживается */
+    }
     const stream = e.streams[0] || new MediaStream([e.track]);
     audio.srcObject = stream;
     void audio.play().catch(() => {
@@ -144,9 +302,10 @@ function createPeer(socketId: string, userId: string, initiator: boolean): Peer 
       };
       window.addEventListener('pointerdown', resume);
     });
-    trackMeter(socketId, userId, stream);
+    ensureMeter();
   };
   pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'connected') retuneAll();
     // Повторная попытка — только со стороны того, кто звонил, чтобы не было встречных предложений.
     if (pc.connectionState === 'failed' && peer.initiator) {
       pc.restartIce();
@@ -155,11 +314,13 @@ function createPeer(socketId: string, userId: string, initiator: boolean): Peer 
   };
   peers.set(socketId, peer);
   call.set({ peerCount: peers.size });
+  retuneAll();
   return peer;
 }
 
 async function makeOffer(peer: Peer, iceRestart = false) {
   try {
+    preferRed(peer.pc);
     const offer = await peer.pc.createOffer({ iceRestart });
     await peer.pc.setLocalDescription(offer);
     getSocket()?.emit('rtc:signal', { to: peer.socketId, data: { sdp: peer.pc.localDescription } });
@@ -177,12 +338,13 @@ async function onSignal({ from, userId, data }: { from: string; userId: string; 
     if (data.sdp) {
       if (data.sdp.type === 'offer') {
         if (!peer) peer = createPeer(from, userId, false);
-        await peer.pc.setRemoteDescription(data.sdp);
+        await peer.pc.setRemoteDescription(remoteDesc(data.sdp));
+        preferRed(peer.pc);
         const answer = await peer.pc.createAnswer();
         await peer.pc.setLocalDescription(answer);
         getSocket()?.emit('rtc:signal', { to: from, data: { sdp: peer.pc.localDescription } });
       } else if (peer) {
-        await peer.pc.setRemoteDescription(data.sdp);
+        await peer.pc.setRemoteDescription(remoteDesc(data.sdp));
       }
       if (peer) {
         for (const c of peer.pendingIce) await peer.pc.addIceCandidate(c).catch(() => {});
@@ -207,8 +369,11 @@ function closePeer(socketId: string) {
   }
   p.audio.srcObject = null;
   analysers.delete(socketId);
+  remoteSpeaking.delete(socketId);
+  lastEnergy.delete(socketId);
   peers.delete(socketId);
   call.set({ peerCount: peers.size });
+  retuneAll();
 }
 
 let entering: Promise<void> | null = null;
@@ -256,11 +421,14 @@ export async function joinCall() {
     return;
   }
   call.set({ joining: true });
+  const my = gen;
   bindSocket();
   await loadConfig();
+  // Пока грузились настройки, человек ушёл с доски — не включаем микрофон.
+  if (my !== gen) return;
   try {
     localStream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 } },
       video: false,
     });
   } catch (err) {
@@ -277,6 +445,12 @@ export async function joinCall() {
       7000,
     );
   }
+  // Ушёл с доски, пока браузер спрашивал микрофон, — отпускаем микрофон и не входим в звонок.
+  if (my !== gen) {
+    localStream?.getTracks().forEach((t) => t.stop());
+    localStream = null;
+    return;
+  }
   const myId = board.get().myId;
   if (localStream) {
     if (myId) trackMeter('self', myId, localStream);
@@ -284,7 +458,22 @@ export async function joinCall() {
   }
   for (const id of [...peers.keys()]) closePeer(id);
   call.set({ joined: true, joining: false, listenOnly: !localStream, micOn: localStream ? call.get().micOn : false });
+  headphonesTip();
   await enterChannel(desiredChannel());
+}
+
+/**
+ * Два устройства рядом без наушников слышат друг друга через воздух — подавление эха режет слова
+ * («пр… вет»). Один раз подсказываем, как этого избежать.
+ */
+function headphonesTip() {
+  try {
+    if (localStorage.getItem('retro:tip:headphones')) return;
+    localStorage.setItem('retro:tip:headphones', '1');
+  } catch {
+    return;
+  }
+  toast('Совет: если вы рядом с другим участником, наденьте наушники — иначе эхо будет обрезать слова', 'info', 8000);
 }
 
 export function leaveCall() {
@@ -293,6 +482,8 @@ export function leaveCall() {
   if (localStream) for (const t of localStream.getTracks()) t.stop();
   localStream = null;
   analysers.clear();
+  remoteSpeaking.clear();
+  lastEnergy.clear();
   if (meterTimer) clearInterval(meterTimer);
   meterTimer = 0;
   if (call.get().joined) getSocket()?.emit('rtc:leave');

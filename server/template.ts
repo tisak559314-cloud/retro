@@ -29,7 +29,7 @@ const STEPS: Step[] = [
   { title: 'GROUP WORK', short: 'Group Work', emoji: '👥', color: '#7B61FF', tint: '#F1EBFF', minutes: 13 },
   { title: 'PRIORITIES', short: 'Priorities', emoji: '🗳️', color: '#E5484D', tint: '#FDE8EC', minutes: 19 },
   { title: 'ACTION PLAN', short: 'Action Plan', emoji: '🎯', color: '#D6409F', tint: '#FCE5F3', minutes: 16 },
-  { title: 'FEEDBACK', short: 'Feedback', emoji: '💬', color: '#E5A000', tint: '#FFF8D6', minutes: 7 },
+  { title: 'FEEDBACK', short: 'Feedback', emoji: '💬', color: '#D97706', tint: '#FFF8D6', minutes: 7 },
 ];
 
 class Builder {
@@ -61,12 +61,25 @@ function frameOrigin(i: number): number {
   return i * (FRAME_W + FRAME_GAP);
 }
 
+// Смешивает цвет с белым: доля 0 — исходный цвет, 1 — белый.
+function lighten(hex: string, amount: number): string {
+  const n = parseInt(hex.slice(1), 16);
+  const ch = (shift: number) => {
+    const v = (n >> shift) & 255;
+    return Math.round(v + (255 - v) * amount).toString(16).padStart(2, '0');
+  };
+  return `#${ch(16)}${ch(8)}${ch(0)}`.toUpperCase();
+}
+
+// Пройденные шаги — светлым тоном цвета шага, текущий — полным цветом, впереди — серым.
 function progress(b: Builder, ox: number, step: number, color: string) {
   const n = STEPS.length;
   const gap = 12;
   const segW = (1480 - gap * (n - 1)) / n;
+  const done = lighten(color, 0.55);
   for (let k = 0; k < n; k++) {
-    b.shape(ox + 60 + k * (segW + gap), 36, segW, 8, { radius: 4, color: k <= step ? color : '#E4E6EE' });
+    const c = k < step ? done : k === step ? color : '#E4E6EE';
+    b.shape(ox + 60 + k * (segW + gap), 36, segW, 8, { radius: 4, color: c });
   }
 }
 
@@ -111,17 +124,17 @@ function welcome(b: Builder, title: string) {
   b.text(ox + 60, 304, 600, 28, 'Наши правила', { fontSize: 21, fontWeight: 800 });
   // Значок в сером кружке слева, текст правила справа.
   const rules: [string, string][] = [
-    ['🤝', 'Обсуждаем **процессы**, а не личности'],
-    ['🫶', 'Уважаем **разные точки** зрения'],
-    ['🗣️', 'Даём возможность **высказаться каждому**'],
-    ['🎯', 'Ищем **конкретные действия**, а не виноватых'],
+    ['⚙️', 'Обсуждаем процессы, а не личности'],
+    ['🤝', 'Уважаем разные точки зрения'],
+    ['🗣️', 'Даём возможность высказаться каждому'],
+    ['🎯', 'Ищем конкретные действия, а не виноватых'],
   ];
   const rw = (1480 - 3 * 20) / 4;
   rules.forEach(([icon, t], k) => {
     const x = ox + 60 + k * (rw + 20);
     b.shape(x, 342, rw, 96, { borderColor: LINE, borderWidth: 2 });
     b.shape(x + 20, 362, 56, 56, { radius: 28, color: '#F1F2F6', text: icon, fontSize: 24, align: 'center', vAlign: 'middle', padding: 0 });
-    b.text(x + 92, 342, rw - 108, 96, t, { fontSize: 17, vAlign: 'middle' });
+    b.text(x + 92, 342, rw - 108, 96, t, { fontSize: 17, fontWeight: 700, vAlign: 'middle' });
   });
 
   b.text(ox + 60, 466, 600, 28, 'Программа', { fontSize: 21, fontWeight: 800 });
@@ -129,16 +142,16 @@ function welcome(b: Builder, title: string) {
   STEPS.forEach((s, k) => {
     b.shape(ox + 60 + k * (pw + 14), 504, pw, 116, {
       color: s.tint, radius: 16, align: 'center', vAlign: 'middle', fontSize: 15,
-      text: `${s.emoji}\n**${String(k + 1).padStart(2, '0')} · ${s.short}**\n${s.minutes} мин`,
+      text: `${String(k + 1).padStart(2, '0')}\n**${s.title}**\n${s.minutes} мин`,
     });
   });
 
   b.text(ox + 60, 648, 600, 28, 'Как работать на доске', { fontSize: 21, fontWeight: 800 });
   const tips = [
-    '✋  **Двигаться**\nтяни пустое место или два пальца',
+    '🖐  **Двигаться**\nтяни пустое место или два пальца',
     '🔍  **Масштаб**\nCtrl/⌘ + колесо мыши',
     '✍️  **Писать**\nклавиша N или двойной клик',
-    '🗳️  **Голосовать**\nкнопка на стикере',
+    '🗳️  **Голосовать**\nкнопка 👍 на стикере',
     '↩️  **Отменить**\nCtrl/⌘ + Z',
   ];
   const tw = (1480 - 4 * 20) / 5;
@@ -159,10 +172,11 @@ function teamPulse(b: Builder) {
   header(b, ox, 1, 'Как прошёл твой последний рабочий месяц?', [
     'Возьми **один кружок** из лотка',
     'Перетащи его **под своё эмодзи**',
-    'Объясни выбор — **не обязательно**',
+    'Объяснять выбор **не обязательно**',
   ]);
-  b.shape(ox + 60, 306, 1480, 68, { borderColor: LINE, borderWidth: 2, radius: 16, text: 'Кружки', fontSize: 17, fontWeight: 700, align: 'left', vAlign: 'middle', padding: 24 });
-  b.dispenser(ox + 160, 316, 300, 48, STEPS[1].color);
+  b.shape(ox + 60, 306, 1480, 68, { borderColor: LINE, borderWidth: 2, radius: 16, text: 'Кружки 👉', fontSize: 17, fontWeight: 700, align: 'left', vAlign: 'middle', padding: 24 });
+  // Ряд кружков во всю ширину лотка: каждый тянет свой, ряд не пустеет.
+  b.add({ type: 'dispenser', x: ox + 880, y: 316, w: 636, h: 48, color: STEPS[1].color, locked: true, look: 'row', text: '' });
 
   const cols = [
     { e: '🚀', t: 'Отлично', c: '#E6F6EC' },
@@ -195,23 +209,23 @@ function healthCheck(b: Builder) {
   const x0 = ox + 60;
   const rx = (k: number) => x0 + pw + gap + dw + gap + k * (rw + gap);
   const ratings = [
-    { t: '1 · Очень плохо', c: '#E5484D', tint: '#FDECEC' },
-    { t: '2 · Серьёзные проблемы', c: '#F76B15', tint: '#FFF1E6' },
-    { t: '3 · Приемлемо', c: '#E5A000', tint: '#FFF8DB' },
-    { t: '4 · Хорошо', c: '#46A758', tint: '#EDF7EA' },
-    { t: '5 · Отлично', c: '#2E9E5B', tint: '#E3F5EA' },
+    { t: '**1** · Очень плохо', c: '#E5484D', ink: '#FFFFFF', tint: '#FDECEC' },
+    { t: '**2** · Серьёзные проблемы', c: '#F2994A', ink: '#FFFFFF', tint: '#FFF1E6' },
+    { t: '**3** · Приемлемо', c: '#F5C518', ink: INK, tint: '#FFF8DB' },
+    { t: '**4** · Хорошо', c: '#7BC950', ink: INK, tint: '#EDF7EA' },
+    { t: '**5** · Отлично', c: '#1A9F4F', ink: '#FFFFFF', tint: '#E3F5EA' },
   ];
   const hy = 306;
   const head = { radius: 12, textColor: '#FFFFFF', fontSize: 15, fontWeight: 700, align: 'center' as const, vAlign: 'middle' as const };
   b.shape(x0, hy, pw, 50, { ...head, color: DARK, text: 'Процесс' });
   b.shape(x0 + pw + gap, hy, dw, 50, { ...head, color: DARK, text: 'Точки' });
-  ratings.forEach((r, k) => b.shape(rx(k), hy, rw, 50, { ...head, color: r.c, text: r.t, fontSize: 14 }));
+  ratings.forEach((r, k) => b.shape(rx(k), hy, rw, 50, { ...head, color: r.c, textColor: r.ink, fontWeight: 500, text: r.t, fontSize: 14 }));
 
   const rows = [
-    { t: '📋  Требования', c: '#8E4EC6' },
+    { t: '📋  Требования', c: '#4F46E5' },
     { t: '💬  Коммуникация', c: '#F76B15' },
-    { t: '🤝  Взаимодействие BE / FE / Mobile / QA', c: '#4262FF' },
-    { t: '🧪  Тестирование', c: '#12A594' },
+    { t: '🤝  Взаимодействие BE / FE / Mobile / QA', c: '#8E4EC6' },
+    { t: '🧪  Тестирование', c: '#0E93B0' },
     { t: '🚀  Релизы', c: '#D6409F' },
     { t: '📚  Документация', c: '#46A758' },
   ];
@@ -260,7 +274,7 @@ function groupWork(b: Builder): { key: string; areaId: string }[] {
   header(b, ox, 4, 'Обсудите наблюдения в мини-группе', [
     'Зайди в **комнату своей группы**',
     'Выберите **2 важные проблемы** с Sailboat',
-    'Запишите, **почему важно** и возможную причину',
+    'Запишите, **почему важно** и возможную **причину**',
   ]);
   const cw = (1480 - 4 * 20) / 5;
   const areas: { key: string; areaId: string }[] = [];
@@ -287,19 +301,23 @@ function priorities(b: Builder) {
   const ox = frameOrigin(5);
   header(b, ox, 5, 'Какие проблемы решаем в первую очередь?', [
     'Перетащи **похожие стикеры** в одну категорию',
-    'Назови проблему на **жёлтой карточке**',
-    'Голосуй: у каждого **3 голоса** на карточки',
+    'Назовите проблему на **жёлтой карточке**',
+    'Голосуй за карточки: **3 голоса**, по одному на проблему',
   ]);
-  const cats = ['Требования', 'Коммуникации', 'Разработка', 'QA / Качество', 'Релизы', 'Интеграции', '＋ Своя категория'];
+  const cats = ['Требования', 'Коммуникация', 'Разработка', 'QA / Качество', 'Релизы', 'Интеграции', '＋ Своя категория'];
   const gap = 14;
   const cw = (1480 - gap * (cats.length - 1)) / cats.length;
   cats.forEach((c, k) => {
     const x = ox + 60 + k * (cw + gap);
     const y = 306;
-    b.shape(x, y, cw, 612, { color: '#FFF6F7', radius: 18, borderColor: '#F7DADF', borderWidth: 2 });
-    b.shape(x + 10, y + 10, cw - 20, 42, { color: '#FDE8EC', radius: 10, text: c, fontSize: 15, fontWeight: 800, align: 'center', vAlign: 'middle' });
+    b.shape(x, y, cw, 612, { radius: 18, borderColor: LINE, borderWidth: 2 });
+    const own = k === cats.length - 1;
+    b.shape(x + 10, y + 10, cw - 20, 42, {
+      color: own ? '#FFFFFF' : '#FDE8EC', borderColor: own ? '#C9CCD8' : undefined, borderWidth: own ? 2 : undefined,
+      radius: 10, text: c, textColor: own ? MUTED : INK, fontSize: 15, fontWeight: own ? 700 : 800, align: 'center', vAlign: 'middle',
+    });
     b.shape(x + 10, y + 62, cw - 20, 330, { radius: 12, text: 'стикеры сюда', textColor: '#A0A4B8', fontSize: 13, align: 'center', vAlign: 'top', padding: 10 });
-    b.text(x + 12, y + 404, cw - 24, 20, 'Название проблемы ✍️', { fontSize: 13, fontWeight: 800 });
+    b.shape(x + 10, y + 398, cw - 20, 28, { color: '#FFF3B0', radius: 8, text: 'Название проблемы 👇', fontSize: 13, fontWeight: 800, align: 'center', vAlign: 'middle', padding: 4 });
     b.sticky(x + 10, y + 430, cw - 20, 80, { placeholder: 'Название', fontSize: 15 });
     b.sticky(x + 10, y + 520, cw - 20, 80, { placeholder: 'Название', fontSize: 15 });
   });
@@ -313,10 +331,10 @@ function actionPlan(b: Builder) {
     'Нет причины? Первое действие — **диагностика**',
   ]);
   const cols = [
-    ['Проблема', 'Что именно мешает?'],
+    ['Проблема', 'Что именно происходит?'],
     ['Влияние', 'Какие последствия для команды?'],
-    ['Причина', 'Почему это происходит?'],
-    ['Решение', 'Какое конкретное действие?'],
+    ['Причина', 'Какую причину предполагаем?'],
+    ['Решение', 'Какое изменение попробуем?'],
     ['Владелец', 'Кто отвечает за результат?'],
     ['Срок', 'Когда проверяем выполнение?'],
     ['Критерий успеха', 'Как поймём, что стало лучше?'],
@@ -324,7 +342,7 @@ function actionPlan(b: Builder) {
   const color = STEPS[6].color;
   [0, 1].forEach((n) => {
     const y = 306 + n * 310;
-    b.shape(ox + 60, y, 1480, 292, { radius: 24, borderColor: '#F3D3E6', borderWidth: 2 });
+    b.shape(ox + 60, y, 1480, 292, { radius: 24, borderColor: LINE, borderWidth: 2 });
     // Мелкая подпись и крупный номер карточки.
     b.shape(ox + 76, y + 16, 150, 260, { color: STEPS[6].tint, radius: 18 });
     b.text(ox + 76, y + 96, 150, 22, 'ACTION CARD', { fontSize: 14, fontWeight: 700, textColor: color, align: 'center' });
@@ -334,8 +352,8 @@ function actionPlan(b: Builder) {
     const cw = (1480 - 186 - 16 - gap * (cols.length - 1)) / cols.length;
     cols.forEach(([t, s], k) => {
       const x = x0 + k * (cw + gap);
-      b.text(x, y + 20, cw, 22, t, { fontSize: 15, fontWeight: 800 });
-      b.text(x, y + 44, cw, 34, s, { fontSize: 12, textColor: MUTED });
+      b.text(x, y + 20, cw, 22, t, { fontSize: 15, fontWeight: 800, align: 'center' });
+      b.text(x, y + 44, cw, 34, s, { fontSize: 12, textColor: MUTED, align: 'center' });
       b.sticky(x, y + 84, cw, 190, { placeholder: t, fontSize: 15 });
     });
   });
@@ -349,13 +367,14 @@ function feedback(b: Builder) {
     'Готово — **спасибо!** 🙌',
   ]);
   const qs = ['1. Насколько полезной была встреча?', '2. Насколько комфортно было говорить о проблемах?'];
-  const faces = ['😞 1', '😕 2', '😐 3', '🙂 4', '😍 5'];
+  const faces = ['😞 **1**', '🙁 **2**', '😐 **3**', '🙂 **4**', '🤩 **5**'];
   const tints = ['#FDECEC', '#FFF1E6', '#FFF8DB', '#EDF7EA', '#E3F5EA'];
   qs.forEach((q, n) => {
     const y = 306 + n * 206;
     b.shape(ox + 60, y, 900, 190, { radius: 22, borderColor: LINE, borderWidth: 2 });
     b.text(ox + 84, y + 20, 840, 28, q, { fontSize: 19, fontWeight: 800 });
-    b.dispenser(ox + 84, y + 90, 150, 48, n === 0 ? '#F76B15' : '#4262FF');
+    b.shape(ox + 76, y + 62, 170, 112, { color: '#F1F2F6', radius: 14 });
+    b.dispenser(ox + 86, y + 94, 150, 48, STEPS[7].color);
     const cw = 130;
     faces.forEach((f, k) => {
       b.shape(ox + 254 + k * (cw + 8), y + 62, cw, 112, { color: tints[k], radius: 14, text: f, fontSize: 18, fontWeight: 700, align: 'center', vAlign: 'top', padding: 10 });
@@ -371,9 +390,9 @@ function feedback(b: Builder) {
   b.shape(ox + 60, 722, 1480, 196, { color: DARK, radius: 24 });
   b.text(ox + 92, 746, 1200, 32, 'Спасибо за конкретную обратную связь! 🙌', { fontSize: 24, fontWeight: 800, textColor: '#FFFFFF' });
   const thanks = [
-    '🎯  2 улучшения из Action Plan — **в работу**',
-    '👤  У каждого действия есть **владелец и срок**',
-    '🔁  Следующее ретро начнём с **проверки этих действий**',
+    '🎯  2 улучшения из Action Plan — в работу',
+    '👤  У каждого действия есть владелец и срок',
+    '🔁  Следующее ретро начнём с проверки этих действий',
   ];
   const tw = (1416 - 2 * 18) / 3;
   thanks.forEach((t, k) => {

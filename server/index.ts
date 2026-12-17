@@ -257,6 +257,7 @@ function cleanFields(raw: any): Partial<BoardElement> {
   if ('vAlign' in src && ['top', 'middle', 'bottom'].includes(src.vAlign)) out.vAlign = src.vAlign;
   if ('locked' in src && typeof src.locked === 'boolean') out.locked = src.locked;
   if (src.spawn === 'sticky') out.spawn = 'sticky';
+  if (src.look === 'row') out.look = 'row';
   return out;
 }
 

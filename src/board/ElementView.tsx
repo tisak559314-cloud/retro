@@ -50,6 +50,18 @@ function ElementViewInner({ el, selected, editing, isHost, zoom, vote }: Props) 
     );
   }
 
+  // Лоток рядом кружков: выглядит как ряд, но не пустеет — каждый тянет свой кружок.
+  if (el.type === 'dispenser' && el.look === 'row') {
+    const count = Math.max(3, Math.floor((el.w + 6) / 34));
+    return (
+      <div className="el el-dispenser is-row" data-id={el.id} style={base} title="Потяните, чтобы взять кружок">
+        {Array.from({ length: count }, (_, i) => (
+          <span key={i} className="disp-row-dot" aria-hidden style={{ background: el.color }} />
+        ))}
+      </div>
+    );
+  }
+
   if (el.type === 'dispenser') {
     return (
       <div className="el el-dispenser" data-id={el.id} style={base} title="Потяните, чтобы взять кружок">

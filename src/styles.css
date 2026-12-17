@@ -794,6 +794,29 @@ p {
 .disp-dots span + span {
   margin-left: -6px;
 }
+.el-dispenser.is-row {
+  flex-direction: row;
+  align-items: center;
+  overflow: hidden;
+  justify-content: flex-end;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+}
+.el-dispenser.is-row:hover {
+  background: transparent;
+}
+.disp-row-dot {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), inset 0 -2px 0 rgba(0, 0, 0, 0.12);
+  transition: transform 0.15s;
+}
+.el-dispenser.is-row:hover .disp-row-dot {
+  transform: translateY(-1px);
+}
 .disp-label {
   font-size: 11px;
   font-weight: 600;

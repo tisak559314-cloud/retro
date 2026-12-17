@@ -10,7 +10,7 @@ import { Modal } from '../ui/Modal.tsx';
 import { askConfirm, showMessage } from '../ui/Dialogs.tsx';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-const STEP_COLORS = ['#4262FF', '#F76B15', '#2E9E5B', '#0090FF', '#7B61FF', '#E5484D', '#D6409F', '#E5A000'];
+const STEP_COLORS = ['#4262FF', '#F76B15', '#2E9E5B', '#0090FF', '#7B61FF', '#E5484D', '#D6409F', '#D97706'];
 /** Цвета шагов «Ретро-квеста» — как в его рамках. */
 const QUEST_COLORS = ['#4262FF', '#2E9E5B', '#0090FF', '#F76B15', '#E5484D', '#7B61FF', '#D6409F', '#E5A000'];
 

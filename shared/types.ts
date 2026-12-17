@@ -34,6 +34,8 @@ export interface BoardElement {
   timerMin?: number;
   /** Лоток: что из него берут — кружки (по умолчанию) или стикеры. */
   spawn?: 'sticky';
+  /** Лоток кружков: стопкой (по умолчанию) или рядом во всю ширину. */
+  look?: 'row';
   /** Ключ комнаты (A, B…) — область групповой работы. */
   roomKey?: string;
   updatedAt?: number;
