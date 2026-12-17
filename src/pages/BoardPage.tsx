@@ -29,6 +29,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
   // Вошедший без имени тоже: сервер узнает его по id и оставит прежнее имя.
   const [autoJoin, setAutoJoin] = useState(() => wasJoined(boardId));
   const status = board.use((s) => s.status);
+  const boardError = board.use((s) => s.error);
 
   const join = async (name: string, color: string): Promise<string | null> => {
     // Пустое имя не запоминаем: на другой доске его могут потребовать.
@@ -53,6 +54,16 @@ export function BoardPage({ boardId }: { boardId: string }) {
     const t = setTimeout(() => void join(anonymousHere(boardId) ? '' : getSavedName().trim(), getSavedColor()).then(() => setAutoJoin(false)), 0);
     return () => clearTimeout(t);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Имя на этой доске не требуется — экран входа не показываем: сервер сам даст имя (Visitor, Builder…).
+  const [skipError, setSkipError] = useState<string | null>(null);
+  const skipForm = !!meta && !meta.requireName && !skipError;
+  useEffect(() => {
+    if (!skipForm || joined || autoJoin) return;
+    setAnonymousHere(boardId, true);
+    const t = setTimeout(() => void join('', getSavedColor()).then((e) => e && setSkipError(e)), 0);
+    return () => clearTimeout(t);
+  }, [skipForm]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     // Ссылка со-фасилитатора: #host=<ключ>. Запоминаем и убираем из адреса.
@@ -112,7 +123,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
 
   if (joined && (status === 'ready' || status === 'reconnecting')) return <BoardView />;
 
-  if (autoJoin) {
+  if (autoJoin || (!meta && !loadError) || (skipForm && status !== 'error')) {
     return (
       <Centered>
         <p className="muted">Подключаюсь к доске…</p>
@@ -137,15 +148,26 @@ export function BoardPage({ boardId }: { boardId: string }) {
       boardId={boardId}
       meta={meta}
       onJoin={join}
+      initialError={skipError || (status === 'error' ? boardError : null)}
     />
   );
 }
 
-function JoinScreen({ boardId, meta, onJoin }: { boardId: string; meta: Meta | null; onJoin: (name: string, color: string) => Promise<string | null> }) {
+function JoinScreen({
+  boardId,
+  meta,
+  onJoin,
+  initialError,
+}: {
+  boardId: string;
+  meta: Meta | null;
+  onJoin: (name: string, color: string) => Promise<string | null>;
+  initialError?: string | null;
+}) {
   const [name, setName] = useState(getSavedName);
   const [color, setColor] = useState(getSavedColor);
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(initialError ?? null);
   const isHost = !!getHostKey(boardId);
   const trimmed = name.trim();
   const optional = meta ? !meta.requireName : false;

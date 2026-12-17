@@ -74,13 +74,36 @@ export interface RoomsState {
   rooms: Room[];
 }
 
+/** Где голосуем: вся доска, выбранные рамки и зоны, своя область или выбранные объекты. */
+export type VoteScope = 'board' | 'frames' | 'area' | 'items';
+/** За что можно голосовать. */
+export type VoteTarget = 'sticky' | 'shape' | 'text';
+
+export interface VoteRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface VoteSettings {
   title: string;
   votesPerUser: number;
   allowMultiple: boolean;
-  /** Рамка, где голосуем; null — вся доска. */
-  scopeFrameId: string | null;
+  scope: VoteScope;
+  /** scope 'frames': рамки и зоны доски. */
+  frameIds: string[];
+  /** scope 'area': область, которую ведущий обвёл на доске. */
+  area: VoteRect | null;
+  /** scope 'items': выбранные стикеры и фигуры. */
+  itemIds: string[];
+  /** Типы объектов, за которые голосуем (кроме scope 'items'). */
+  targets: VoteTarget[];
   hideResults: boolean;
+  /** Время на голосование в минутах; 0 — без ограничения. */
+  durationMin: number;
+  /** Старый формат: одна рамка. Оставлен для совместимости. */
+  scopeFrameId: string | null;
 }
 
 export interface VoteView {
@@ -89,12 +112,16 @@ export interface VoteView {
   settings: VoteSettings;
   startedAt: number;
   endedAt: number | null;
+  /** Когда голосование закончится само (серверные мс); null — без ограничения. */
+  endsAt: number | null;
   /** Мои голоса: элемент → число. */
   mine: Record<string, number>;
   /** Итоги: элемент → число. null, пока скрыты. */
   totals: Record<string, number> | null;
   /** Сколько человек уже проголосовало. */
   voters: number;
+  /** Сколько человек отдали все свои голоса. */
+  done: number;
 }
 
 export interface TimerState {

@@ -56,6 +56,8 @@ export function BoardView() {
   const status = board.use((s) => s.status);
   const panel = ui.use((s) => s.panel);
   const linking = ui.use((s) => s.linkingRoomId);
+  const votePick = ui.use((s) => s.votePick);
+  const voteFrames = ui.use((s) => s.voteDraft.frameIds.length);
   const meP = useMe();
   const roomId = meP?.roomId ?? null;
   const rooms = board.use((s) => s.rooms);
@@ -173,6 +175,7 @@ export function BoardView() {
       if (code === 'Escape') {
         const u = ui.get();
         if (u.linkingRoomId) ui.set({ linkingRoomId: null });
+        else if (u.votePick) ui.set({ votePick: null });
         else if (u.timerOpen) ui.set({ timerOpen: false });
         else if (u.selection.length) ui.set({ selection: [] });
         else if (u.tool !== 'select') ui.set({ tool: 'select' });
@@ -249,7 +252,7 @@ export function BoardView() {
       <FramesNav />
       <ZoomControls />
       {panel && (
-        <aside className="ui-layer panel side-panel" onPointerDown={(e) => e.stopPropagation()}>
+        <aside className={`ui-layer panel side-panel${votePick ? ' is-picking' : ''}`} onPointerDown={(e) => e.stopPropagation()}>
           <div className="side-head">
             <h2>{PANEL_TITLES[panel]}</h2>
             <button type="button" className="icon-btn" onClick={() => ui.set({ panel: null })} aria-label="Закрыть панель">
@@ -263,6 +266,16 @@ export function BoardView() {
             {panel === 'people' && <PeoplePanel />}
           </div>
         </aside>
+      )}
+      {votePick && (
+        <div className="ui-layer link-banner">
+          {votePick === 'area'
+            ? 'Зажмите и обведите место для голосования'
+            : `Кликайте по рамкам и зонам, где голосуем${voteFrames ? ` · выбрано ${voteFrames}` : ''}`}
+          <button type="button" className="pill-link" onClick={() => ui.set({ votePick: null })}>
+            {votePick === 'frames' ? 'Готово' : 'Отмена'}
+          </button>
+        </div>
       )}
       {linking && (
         <div className="ui-layer link-banner">

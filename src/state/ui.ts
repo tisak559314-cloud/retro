@@ -1,5 +1,6 @@
 // Состояние интерфейса: инструмент, выделение, панели, уведомления.
 import { DEFAULT_STICKY } from '../../shared/palette.ts';
+import { defaultVoteSettings } from '../../shared/vote.ts';
 import { createStore } from './createStore.ts';
 
 export type Tool = 'select' | 'hand' | 'sticky' | 'text' | 'shape' | 'frame';
@@ -25,6 +26,10 @@ export const ui = createStore({
   timerOpen: false,
   /** Фасилитатор выбирает область на доске для комнаты. */
   linkingRoomId: null as string | null,
+  /** Черновик настроек голосования: живёт, пока ведущий выбирает зону на доске. */
+  voteDraft: defaultVoteSettings(),
+  /** Ведущий выбирает на доске зону голосования: кликает рамки или обводит область. */
+  votePick: null as null | 'frames' | 'area',
   /** Приглашение в комнату закрыто «позже» — для этой сессии комнат. */
   inviteDismissed: null as number | null,
   /** Объявление ведущего во все комнаты — крупная плашка сверху. */

@@ -20,6 +20,8 @@ import { ElementView, type VoteProps } from './ElementView.tsx';
 import { Cursors } from './Cursors.tsx';
 import { askText } from '../ui/Dialogs.tsx';
 import { ContextToolbar } from './ContextToolbar.tsx';
+import { hasVoteText, isVoteTarget, voteScopeRects } from '../../shared/vote.ts';
+import type { VoteRect } from '../../shared/types.ts';
 
 type Handle = 'nw' | 'ne' | 'sw' | 'se';
 
@@ -27,6 +29,8 @@ type Gesture =
   | { kind: 'pan'; sx: number; sy: number; cam: Camera }
   | { kind: 'pending'; sx: number; sy: number; cam: Camera; elId: string | null; shift: boolean }
   | { kind: 'marquee'; wx: number; wy: number; shift: boolean; base: string[] }
+  | { kind: 'voteArea'; wx: number; wy: number }
+  | { kind: 'votePickTap'; sx: number; sy: number; cam: Camera; areaId: string | null }
   | {
       kind: 'move';
       ids: string[];
@@ -71,6 +75,9 @@ export function Canvas() {
   const tool = ui.use((s) => s.tool);
   const spaceDown = ui.use((s) => s.spaceDown);
   const linkingRoomId = ui.use((s) => s.linkingRoomId);
+  const votePick = ui.use((s) => s.votePick);
+  const voteDraft = ui.use((s) => s.voteDraft);
+  const panel = ui.use((s) => s.panel);
 
   const gesture = useRef<Gesture | null>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
@@ -80,25 +87,34 @@ export function Canvas() {
   const sorted = useMemo(() => sortElements(elements), [elements]);
   const selSet = useMemo(() => new Set(selection), [selection]);
 
-  // ── голосование: какие стикеры в зоне и сколько голосов ──
+  // ── голосование: за что можно голосовать и сколько голосов ──
   const voteFor = useMemo(() => {
     if (!vote) return null;
-    const scope = vote.settings.scopeFrameId ? elements[vote.settings.scopeFrameId] : null;
     return (el: BoardElement): VoteProps | null => {
-      if (el.type !== 'sticky') return null;
+      if (el.type !== 'sticky' && el.type !== 'shape' && el.type !== 'text') return null;
       const total0 = vote.totals ? vote.totals[el.id] || 0 : 0;
-      // Пустые заготовки шаблона в голосовании не участвуют (если голосов на них уже нет).
-      if (!(el.text || '').trim() && !total0 && !vote.mine[el.id]) return null;
-      if (scope) {
-        const cx = el.x + el.w / 2;
-        const cy = el.y + el.h / 2;
-        if (cx < scope.x || cx > scope.x + scope.w || cy < scope.y || cy > scope.y + scope.h) return null;
-      }
+      const mine = vote.mine[el.id] || 0;
+      // Пустые заготовки и объекты вне зоны не участвуют — если голосов на них уже нет.
+      const eligible = isVoteTarget(el, vote.settings, elements) && hasVoteText(el);
+      if (!eligible && !total0 && !mine) return null;
       const total = vote.totals ? vote.totals[el.id] || 0 : null;
       if (vote.status === 'ended' && !total) return null;
-      return { active: vote.status === 'active', mine: vote.mine[el.id] || 0, total, ended: vote.status === 'ended' };
+      return { active: vote.status === 'active', canAdd: eligible, mine, total, ended: vote.status === 'ended' };
     };
   }, [vote, elements]);
+
+  // ── зона голосования: идёт голосование или ведущий его настраивает ──
+  const voteSpot = useMemo((): { rects: VoteRect[]; preview: boolean } | null => {
+    if (vote?.status === 'active') {
+      const rects = voteScopeRects(vote.settings, elements);
+      return rects ? { rects, preview: false } : null;
+    }
+    if (!vote && isHost && (panel === 'vote' || votePick)) {
+      const rects = voteScopeRects(voteDraft, elements);
+      return rects?.length ? { rects, preview: true } : null;
+    }
+    return null;
+  }, [vote, elements, isHost, panel, votePick, voteDraft]);
 
   const local = (e: { clientX: number; clientY: number }) => {
     const r = ref.current!.getBoundingClientRect();
@@ -215,7 +231,7 @@ export function Canvas() {
       } else if ((g0?.kind === 'move' && g0.moved) || g0?.kind === 'resize') {
         patchElements(g0.prev, { record: false });
       }
-      if (g0?.kind === 'marquee') setMarquee(null);
+      if (g0?.kind === 'marquee' || g0?.kind === 'voteArea') setMarquee(null);
       setPanning(false);
       const [a, b] = [...pointers.current.values()];
       gesture.current = { kind: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y), cam: view.get().camera, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
@@ -243,6 +259,20 @@ export function Canvas() {
       return;
     }
     if (e.button !== 0) return;
+
+    // Зона голосования: ведущий кликает рамки или обводит область.
+    const pickMode = ui.get().votePick;
+    if (pickMode === 'area') {
+      gesture.current = { kind: 'voteArea', wx: w.x, wy: w.y };
+      setMarquee({ x: w.x, y: w.y, w: 0, h: 0 });
+      return;
+    }
+    if (pickMode === 'frames') {
+      // Выбор — по отпусканию: так можно двигать доску пальцем и масштабировать двумя.
+      const area = el && isVoteArea(el) ? el : findVoteAreaAt(w.x, w.y);
+      gesture.current = { kind: 'votePickTap', sx: p.x, sy: p.y, cam: view.get().camera, areaId: area?.id || null };
+      return;
+    }
 
     // Привязка области к комнате.
     if (ui.get().linkingRoomId) {
@@ -349,7 +379,7 @@ export function Canvas() {
       setCamera({ ...g.cam, x: g.cam.x + p.x - g.sx, y: g.cam.y + p.y - g.sy });
       return;
     }
-    if (g.kind === 'pending') {
+    if (g.kind === 'pending' || g.kind === 'votePickTap') {
       if (Math.hypot(p.x - g.sx, p.y - g.sy) > DRAG_THRESHOLD) {
         gesture.current = { kind: 'pan', sx: g.sx, sy: g.sy, cam: g.cam };
         setPanning(true);
@@ -357,7 +387,7 @@ export function Canvas() {
       }
       return;
     }
-    if (g.kind === 'marquee') {
+    if (g.kind === 'marquee' || g.kind === 'voteArea') {
       setMarquee({ x: Math.min(g.wx, w.x), y: Math.min(g.wy, w.y), w: Math.abs(w.x - g.wx), h: Math.abs(w.y - g.wy) });
       return;
     }
@@ -425,12 +455,36 @@ export function Canvas() {
     if (g.kind === 'pending') {
       if (cancelled) return;
       const el = g.elId ? els[g.elId] : undefined;
+      if (el && voteClick(el)) return;
       if (el?.timerMin && meP?.isHost) {
         void api.timer({ type: 'start', durationMs: el.timerMin * 60_000 }).then((r) => r.ok && toast(`Таймер: ${el.timerMin} мин`, 'success'));
         return;
       }
       // Клик по закреплённому элементу: фасилитатор его выделяет (чтобы открепить), остальные — снимают выделение.
       ui.set({ selection: el && meP?.isHost ? [el.id] : [] });
+      return;
+    }
+    if (g.kind === 'votePickTap') {
+      if (cancelled || !g.areaId) return;
+      const id = g.areaId;
+      ui.set((s) => {
+        const ids = s.voteDraft.frameIds;
+        const frameIds = ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+        return { voteDraft: { ...s.voteDraft, scope: 'frames', frameIds } };
+      });
+      return;
+    }
+    if (g.kind === 'voteArea') {
+      setMarquee(null);
+      if (cancelled) return;
+      const w = screenToWorld(local(e).x, local(e).y);
+      const r = { x: Math.round(Math.min(g.wx, w.x)), y: Math.round(Math.min(g.wy, w.y)), w: Math.round(Math.abs(w.x - g.wx)), h: Math.round(Math.abs(w.y - g.wy)) };
+      // Случайный клик вместо обводки — ждём настоящую область (и не меньше, чем примет сервер).
+      if (r.w * view.get().camera.zoom < 24 || r.h * view.get().camera.zoom < 24 || r.w < 20 || r.h < 20) {
+        toast('Обведите область: зажмите и протяните', 'info');
+        return;
+      }
+      ui.set((s) => ({ votePick: null, voteDraft: { ...s.voteDraft, scope: 'area', area: r } }));
       return;
     }
     if (g.kind === 'marquee') {
@@ -489,6 +543,12 @@ export function Canvas() {
         return;
       }
       if (!g.moved) {
+        // Идёт голосование — щелчок по идее отдаёт голос (повторный при «один голос за идею» — забирает).
+        const clicked = els[g.clickId];
+        if (!cancelled && !g.shift && clicked && voteClick(clicked)) {
+          ui.set({ selection: g.wasSelected ? ui.get().selection : [] });
+          return;
+        }
         // Клик без движения по уже выделенному элементу в группе — оставить только его.
         if (g.wasSelected && !g.shift && ui.get().selection.length > 1) ui.set({ selection: [g.clickId] });
         if (g.wasSelected && g.shift) ui.set({ selection: ui.get().selection.filter((id) => id !== g.clickId) });
@@ -513,8 +573,37 @@ export function Canvas() {
     }
   };
 
+  /** Щелчок по объекту во время голосования: голос за него. false — объект не участвует. */
+  function voteClick(el: BoardElement): boolean {
+    const v = board.get().vote;
+    if (!v || v.status !== 'active' || ui.get().editingId === el.id) return false;
+    if (!isVoteTarget(el, v.settings, board.get().elements) || !hasVoteText(el)) return false;
+    const mine = v.mine[el.id] || 0;
+    if (mine > 0 && !v.settings.allowMultiple) {
+      void api.voteCast(el.id, -1);
+      return true;
+    }
+    const used = Object.values(v.mine).reduce((a, n) => a + n, 0);
+    if (used >= v.settings.votesPerUser) {
+      toast('Голоса закончились — заберите голос с другой идеи, чтобы отдать его здесь', 'info');
+      return true;
+    }
+    void api.voteCast(el.id, 1);
+    return true;
+  }
+
   const onDoubleClick = (e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest('.ui-layer')) return;
+    // Выбор зоны голосования или области комнаты — двойной щелчок ничего не создаёт.
+    if (ui.get().votePick || ui.get().linkingRoomId) return;
+    // Во время голосования двойной щелчок по идее — это два голоса, а не редактирование.
+    const v0 = board.get().vote;
+    if (v0?.status === 'active') {
+      const hit0 = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+      const id0 = (hit0?.closest('[data-id]') as HTMLElement | null)?.dataset.id;
+      const el0 = id0 ? board.get().elements[id0] : undefined;
+      if (el0 && isVoteTarget(el0, v0.settings, board.get().elements) && hasVoteText(el0)) return;
+    }
     const p = local(e);
     const w = screenToWorld(p.x, p.y);
     // Канва захватывает указатель при нажатии, поэтому dblclick приходит на неё саму —
@@ -537,6 +626,22 @@ export function Canvas() {
     // Двойной клик по пустому месту или по фону шаблона — новый стикер.
     createAt('sticky', w.x, w.y);
   };
+
+  /** Рамка или большая зона шаблона — то, что можно выбрать местом голосования. */
+  function isVoteArea(e: BoardElement): boolean {
+    if (e.type === 'frame') return true;
+    return e.type === 'shape' && (!!e.stickyColor || !!e.roomKey || e.w * e.h >= 120_000);
+  }
+
+  function findVoteAreaAt(wx: number, wy: number): BoardElement | null {
+    // Сначала самая верхняя зона внутри рамки, потом сама рамка.
+    const els = sortElements(board.get().elements);
+    for (let i = els.length - 1; i >= 0; i--) {
+      const e = els[i];
+      if (isVoteArea(e) && wx >= e.x && wx <= e.x + e.w && wy >= e.y && wy <= e.y + e.h) return e;
+    }
+    return null;
+  }
 
   function findAreaAt(wx: number, wy: number): BoardElement | null {
     const els = sortElements(board.get().elements);
@@ -580,7 +685,7 @@ export function Canvas() {
     ? 'is-panning'
     : tool === 'hand' || spaceDown
       ? 'is-hand'
-      : linkingRoomId || tool !== 'select'
+      : linkingRoomId || votePick || tool !== 'select'
         ? 'is-crosshair'
         : '';
 
@@ -635,6 +740,7 @@ export function Canvas() {
         {marquee && <div className="marquee" style={{ left: marquee.x, top: marquee.y, width: marquee.w, height: marquee.h, borderWidth: 1 / camera.zoom }} />}
       </div>
 
+      {voteSpot && <VoteSpotlight rects={voteSpot.rects} preview={voteSpot.preview} camera={camera} />}
       {selBox && !editingId && (
         <div
           className="sel-box"
@@ -652,5 +758,35 @@ export function Canvas() {
       {selBox && !editingId && <ContextToolbar items={selBox.items} box={selBox} camera={camera} />}
       <Cursors />
     </div>
+  );
+}
+
+/**
+ * Зона голосования: всё вокруг притушено, выбранные рамки и объекты — в светлых «окнах».
+ * Рисуется в координатах экрана, чтобы не растягивать огромный слой при масштабе.
+ */
+function VoteSpotlight({ rects, preview, camera }: { rects: VoteRect[]; preview: boolean; camera: Camera }) {
+  const pad = 6;
+  const scr = rects.map((r) => ({
+    x: r.x * camera.zoom + camera.x - pad,
+    y: r.y * camera.zoom + camera.y - pad,
+    w: r.w * camera.zoom + pad * 2,
+    h: r.h * camera.zoom + pad * 2,
+  }));
+  return (
+    <svg className={`vote-spot${preview ? ' is-preview' : ''}`} aria-hidden>
+      <defs>
+        <mask id="vote-spot-mask">
+          <rect x="0" y="0" width="100%" height="100%" fill="white" />
+          {scr.map((r, i) => (
+            <rect key={i} x={r.x} y={r.y} width={r.w} height={r.h} rx="14" fill="black" />
+          ))}
+        </mask>
+      </defs>
+      <rect className="vote-spot-dim" x="0" y="0" width="100%" height="100%" mask="url(#vote-spot-mask)" />
+      {scr.map((r, i) => (
+        <rect key={i} className="vote-spot-ring" x={r.x} y={r.y} width={r.w} height={r.h} rx="14" />
+      ))}
+    </svg>
   );
 }

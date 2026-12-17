@@ -21,7 +21,8 @@ import { ERR_USER_KEY } from '../../shared/types.ts';
 import { getUserKey, resetUserId, saveUserKey } from '../lib/identity.ts';
 import { createStore } from './createStore.ts';
 import { announce, toast, ui } from './ui.ts';
-import { flyTo } from './view.ts';
+import { fitRect, flyTo } from './view.ts';
+import { voteScopeRects } from '../../shared/vote.ts';
 
 export type Status = 'idle' | 'connecting' | 'ready' | 'reconnecting' | 'error' | 'deleted';
 
@@ -242,9 +243,22 @@ export function connect(payload: JoinPayload): Promise<string | null> {
     });
     s.on('rooms:broadcast', (m: { text: string; by: string }) => announce(m.by, m.text));
     s.on('vote:started', () => {
-      if (!me()?.isHost) toast('Голосование началось — голосуйте кнопкой на стикерах', 'info', 5000);
+      if (me()?.isHost) return;
+      const v = board.get().vote;
+      toast('Голосование началось — нажимайте на стикеры, за которые голосуете', 'info', 5000);
+      // Участника ведём к месту голосования и показываем, сколько у него голосов.
+      const rects = v ? voteScopeRects(v.settings, board.get().elements) : null;
+      if (rects?.length) {
+        const x = Math.min(...rects.map((r) => r.x));
+        const y = Math.min(...rects.map((r) => r.y));
+        fitRect({ x, y, w: Math.max(...rects.map((r) => r.x + r.w)) - x, h: Math.max(...rects.map((r) => r.y + r.h)) - y }, { padding: 60, maxZoom: 1.5 });
+      }
+      if (window.innerWidth > 760) ui.set({ panel: 'vote' });
     });
-    s.on('vote:ended', () => toast('Голосование завершено — смотрите итоги', 'success', 5000));
+    s.on('vote:ended', () => {
+      toast('Голосование завершено — смотрите итоги', 'success', 5000);
+      ui.set({ panel: 'vote' });
+    });
   });
 }
 
@@ -473,6 +487,7 @@ export const api = {
   voteCast: (elementId: string, delta: 1 | -1) => action('vote:cast', { elementId, delta }),
   voteEnd: () => action('vote:end', {}),
   voteClear: () => action('vote:clear', {}),
+  voteExtend: (minutes: number) => action('vote:extend', { minutes }),
   summon: (t: ViewTarget) => socket?.emit('summon', t),
   setHost: (userId: string, isHost: boolean) => action('host:set', { userId, isHost }),
 };

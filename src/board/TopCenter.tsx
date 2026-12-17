@@ -14,7 +14,7 @@ export function TopCenter() {
   const announcement = ui.use((s) => s.announcement);
   const meP = useMe();
   const isHost = !!meP?.isHost;
-  const live = timer.status === 'running' || rooms.status === 'open';
+  const live = timer.status === 'running' || rooms.status === 'open' || (vote?.status === 'active' && !!vote.endsAt);
   const now = useServerNow(live);
 
   const timerLeft = timer.status === 'running' && timer.endsAt ? timer.endsAt - now : timer.remainingMs;
@@ -93,6 +93,12 @@ export function TopCenter() {
             {vote.settings.title || 'Голосование'} · осталось <b>{Math.max(0, vote.settings.votesPerUser - used)}</b> из {vote.settings.votesPerUser}
           </span>
           <span className="pill-note">проголосовали: {vote.voters}</span>
+          {vote.endsAt && <span className={`mono pill-note${vote.endsAt - now < 30_000 ? ' is-over' : ''}`}>{fmtClock(vote.endsAt - now)}</span>}
+          {vote.endsAt && isHost && (
+            <button type="button" className="pill-link" onClick={() => void api.voteExtend(1)}>
+              +1 мин
+            </button>
+          )}
           {isHost ? (
             <button type="button" className="btn btn-primary btn-xs" onClick={() => void api.voteEnd()}>
               Завершить

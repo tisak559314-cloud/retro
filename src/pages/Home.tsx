@@ -1,8 +1,8 @@
 // Главная: мои доски и создание новой ретроспективы.
 import { useEffect, useMemo, useState } from 'react';
-import { LayoutTemplate, MoreHorizontal, Plus, Square, Trash2, Users } from 'lucide-react';
+import { Compass, LayoutTemplate, MoreHorizontal, Plus, Square, Trash2, Users } from 'lucide-react';
 import type { BoardListItem } from '../../shared/types.ts';
-import { rest } from '../lib/api.ts';
+import { rest, type TemplateId } from '../lib/api.ts';
 import { forgetBoard, getHostKey, getRecent, saveHostKey } from '../lib/identity.ts';
 import { fmtDate } from '../lib/time.ts';
 import { Logo } from '../board/TopBar.tsx';
@@ -11,11 +11,14 @@ import { askConfirm, showMessage } from '../ui/Dialogs.tsx';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const STEP_COLORS = ['#4262FF', '#F76B15', '#2E9E5B', '#0090FF', '#7B61FF', '#E5484D', '#D6409F', '#E5A000'];
+/** Цвета шагов «Ретро-квеста» — как в его рамках. */
+const QUEST_COLORS = ['#4262FF', '#2E9E5B', '#0090FF', '#F76B15', '#E5484D', '#7B61FF', '#D6409F', '#E5A000'];
 
 export function Home() {
   const [boards, setBoards] = useState<BoardListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
+  /** Открыто окно «Новая доска» и какой шаблон в нём выбран. */
+  const [creating, setCreating] = useState<TemplateId | null>(null);
   const [recent, setRecent] = useState(getRecent);
 
   useEffect(() => {
@@ -58,14 +61,14 @@ export function Home() {
           <Logo size={32} />
           <span>Retro</span>
         </div>
-        <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
+        <button type="button" className="btn btn-primary" onClick={() => setCreating('retro')}>
           <Plus size={18} /> Новая доска
         </button>
       </header>
 
       <main className="home-main">
         <section className="home-hero">
-          <button type="button" className="template-tile is-main" onClick={() => setCreating(true)}>
+          <button type="button" className="template-tile is-main" onClick={() => setCreating('retro')}>
             <span className="tile-strip">
               {STEP_COLORS.map((c) => (
                 <span key={c} style={{ background: c }} />
@@ -73,6 +76,15 @@ export function Home() {
             </span>
             <span className="tile-title">Ретроспектива · 8 шагов</span>
             <span className="tile-sub">Team Pulse, Health Check, Sailboat, комнаты для групп, голосование, Action Plan</span>
+          </button>
+          <button type="button" className="template-tile" onClick={() => setCreating('retro2')}>
+            <span className="tile-strip">
+              {QUEST_COLORS.map((c) => (
+                <span key={c} style={{ background: c }} />
+              ))}
+            </span>
+            <span className="tile-title">Ретро 2 · Квест</span>
+            <span className="tile-sub">Проверка прошлых действий, карта спринта, корзины, голосование, группы, план</span>
           </button>
         </section>
 
@@ -83,7 +95,7 @@ export function Home() {
           {boards && mine.length === 0 && (
             <div className="home-empty">
               <p>Здесь появятся доски, которые вы создали или открывали.</p>
-              <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
+              <button type="button" className="btn btn-primary" onClick={() => setCreating('retro')}>
                 <Plus size={18} /> Создать первую доску
               </button>
             </div>
@@ -95,7 +107,7 @@ export function Home() {
           </div>
         </section>
       </main>
-      {creating && <CreateModal onClose={() => setCreating(false)} />}
+      {creating && <CreateModal initial={creating} onClose={() => setCreating(null)} />}
     </div>
   );
 }
@@ -144,10 +156,10 @@ function BoardCard({ b, isHost, onRemove }: { b: BoardListItem; isHost: boolean;
   );
 }
 
-function CreateModal({ onClose }: { onClose: () => void }) {
+function CreateModal({ initial, onClose }: { initial: TemplateId; onClose: () => void }) {
   const now = new Date();
   const [title, setTitle] = useState(`Retrospective · ${MONTHS[now.getMonth()]} ${now.getFullYear()}`);
-  const [template, setTemplate] = useState<'retro' | 'blank'>('retro');
+  const [template, setTemplate] = useState<TemplateId>(initial);
   const [requireName, setRequireName] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -166,7 +178,7 @@ function CreateModal({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <Modal title="Новая доска" onClose={onClose} width={520}>
+    <Modal title="Новая доска" onClose={onClose} width={600}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -185,6 +197,11 @@ function CreateModal({ onClose }: { onClose: () => void }) {
               <b>Ретро · 8 шагов</b>
               <small>Комнаты для групп, голосование и таймер</small>
             </button>
+            <button type="button" className={`template-opt${template === 'retro2' ? ' is-on' : ''}`} onClick={() => setTemplate('retro2')}>
+              <Compass size={20} />
+              <b>Ретро 2 · Квест</b>
+              <small>Карта спринта, корзины, план с помощниками</small>
+            </button>
             <button type="button" className={`template-opt${template === 'blank' ? ' is-on' : ''}`} onClick={() => setTemplate('blank')}>
               <Square size={20} />
               <b>Пустая доска</b>
@@ -196,7 +213,7 @@ function CreateModal({ onClose }: { onClose: () => void }) {
           <input type="checkbox" checked={requireName} onChange={(e) => setRequireName(e.target.checked)} />
           <span>
             Требовать имя при входе
-            <small>{requireName ? 'Участник не войдёт, пока не напишет имя' : 'Кто не напишет имя, войдёт как Visitor, Creator, Explorer…'}</small>
+            <small>{requireName ? 'Участник не войдёт, пока не напишет имя' : 'Экран с именем не покажем: все войдут сразу как Builder, Creator, Explorer…'}</small>
           </span>
         </label>
         {err && <div className="form-error">{err}</div>}

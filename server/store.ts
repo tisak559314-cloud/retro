@@ -1,6 +1,8 @@
 // Хранение досок: в памяти + JSON-файл на доску (data/boards/<id>.json).
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { normalizeVoteSettings } from '../shared/vote.ts';
+import { clampStr } from './util.ts';
 import type {
   BoardElement,
   BoardListItem,
@@ -11,6 +13,7 @@ import type {
   VoteSettings,
 } from '../shared/types.ts';
 import { buildRetroTemplate } from './template.ts';
+import { buildRetroTemplate2 } from './template2.ts';
 import { isId, newId } from './util.ts';
 
 export interface VoteRecord {
@@ -19,6 +22,8 @@ export interface VoteRecord {
   settings: VoteSettings;
   startedAt: number;
   endedAt: number | null;
+  /** Когда голосование закончится само; null — без ограничения. */
+  endsAt?: number | null;
   /** userId → elementId → голосов */
   votes: Record<string, Record<string, number>>;
 }
@@ -86,7 +91,8 @@ function normalize(raw: Partial<StoredBoard> & { id: string }): StoredBoard {
     elements: raw.elements || {},
     participants,
     rooms: { ...emptyRooms(), ...(raw.rooms || {}) },
-    vote: raw.vote || null,
+    // Голосование старого формата (одна рамка) переводим в новый — список рамок, типы объектов.
+    vote: raw.vote ? { ...raw.vote, endsAt: typeof raw.vote.endsAt === 'number' ? raw.vote.endsAt : null, settings: normalizeVoteSettings(raw.vote.settings, isId, (v) => clampStr(v, 120).trim()) } : null,
     // Идущий таймер переживает перезапуск сервера: время окончания абсолютное.
     timer: raw.timer && (raw.timer.status !== 'running' || typeof raw.timer.endsAt === 'number') ? raw.timer : emptyTimer(),
     chat: Array.isArray(raw.chat) ? raw.chat.slice(-MAX_CHAT) : [],
@@ -131,10 +137,13 @@ export function listBoards(): BoardListItem[] {
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-export function createBoard(title: string, template: 'retro' | 'blank', requireName = true): StoredBoard {
+export type TemplateId = 'retro' | 'retro2' | 'blank';
+
+export function createBoard(title: string, template: TemplateId, requireName = true): StoredBoard {
   const now = Date.now();
   const id = newId(10);
-  const t = template === 'retro' ? buildRetroTemplate(title) : { elements: {}, rooms: [] };
+  const t =
+    template === 'retro' ? buildRetroTemplate(title) : template === 'retro2' ? buildRetroTemplate2(title) : { elements: {}, rooms: [] };
   const board: StoredBoard = {
     id,
     title,

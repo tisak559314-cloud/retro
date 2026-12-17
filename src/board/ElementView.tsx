@@ -8,6 +8,8 @@ import { ui } from '../state/ui.ts';
 
 export interface VoteProps {
   active: boolean;
+  /** Можно добавить голос: объект в зоне и с текстом. Забрать свой голос можно всегда. */
+  canAdd: boolean;
   mine: number;
   total: number | null;
   ended: boolean;
@@ -98,6 +100,7 @@ function ElementViewInner({ el, selected, editing, isHost, zoom, vote }: Props) 
           <Lock size={12} />
         </span>
       )}
+      {vote && <VoteControls el={el} vote={vote} />}
     </div>
   );
 }
@@ -140,10 +143,14 @@ function VoteControls({ el, vote }: { el: BoardElement; vote: VoteProps }) {
               <Minus size={14} />
             </button>
           )}
-          <button type="button" className={`vote-btn plus${vote.mine > 0 ? ' has' : ''}`} aria-label="Отдать голос" onClick={() => api.voteCast(el.id, 1)}>
-            {vote.mine > 0 ? <span className="vote-mine">{vote.mine}</span> : <ThumbsUp size={14} />}
-            <Plus size={12} />
-          </button>
+          {vote.canAdd ? (
+            <button type="button" className={`vote-btn plus${vote.mine > 0 ? ' has' : ''}`} aria-label="Отдать голос" onClick={() => api.voteCast(el.id, 1)}>
+              {vote.mine > 0 ? <span className="vote-mine">{vote.mine}</span> : <ThumbsUp size={14} />}
+              <Plus size={12} />
+            </button>
+          ) : (
+            vote.mine > 0 && <span className="vote-btn has is-static"><span className="vote-mine">{vote.mine}</span></span>
+          )}
         </span>
       )}
     </>
@@ -243,6 +250,7 @@ export const ElementView = memo(ElementViewInner, (a, b) => {
     (!zoomMatters || a.zoom === b.zoom) &&
     !!a.vote === !!b.vote &&
     a.vote?.active === b.vote?.active &&
+    a.vote?.canAdd === b.vote?.canAdd &&
     a.vote?.mine === b.vote?.mine &&
     a.vote?.total === b.vote?.total &&
     a.vote?.ended === b.vote?.ended

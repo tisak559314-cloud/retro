@@ -2471,6 +2471,9 @@ p {
   padding: 32px 32px 64px;
 }
 .home-hero {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
   margin-bottom: 36px;
 }
 .template-tile {
@@ -2607,7 +2610,7 @@ p {
 }
 .template-pick {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 10px;
 }
 .template-opt {
@@ -2750,4 +2753,178 @@ p {
   height: 30px;
   border-radius: 3px;
   box-shadow: 3px 3px 0 -1px #fff, 3px 3px 0 0 rgba(0, 0, 0, 0.12), 6px 6px 0 -1px #fff, 6px 6px 0 0 rgba(0, 0, 0, 0.12);
+}
+
+/* ───────────── Голосование: зона и настройка ───────────── */
+
+/* Всё вне зоны голосования притушено; зона — в светлом окне с синей обводкой. */
+.vote-spot {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+.vote-spot-dim {
+  fill: rgba(5, 0, 56, 0.34);
+  transition: fill 0.2s;
+}
+.vote-spot.is-preview .vote-spot-dim {
+  fill: rgba(5, 0, 56, 0.22);
+}
+.vote-spot-ring {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 3;
+}
+.vote-spot.is-preview .vote-spot-ring {
+  stroke-dasharray: 10 7;
+  stroke-width: 2.5;
+}
+
+/* Голос на тексте: кнопки под строкой, а не поверх неё. */
+.el-text > .vote-ctl {
+  bottom: auto;
+  top: 100%;
+  margin-top: 6px;
+}
+.el-text > .vote-total {
+  top: -14px;
+  right: -14px;
+}
+.vote-btn.is-static {
+  cursor: default;
+  opacity: 0.8;
+}
+.vote-btn.is-static:hover {
+  transform: none;
+}
+
+.vote-scopes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.vote-scope {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--line);
+  background: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  color: var(--ink);
+  transition: border-color 0.12s, background 0.12s;
+}
+.vote-scope svg {
+  color: var(--muted);
+}
+.vote-scope:hover {
+  border-color: var(--soft-2);
+  background: var(--soft);
+}
+.vote-scope.is-on {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.vote-scope.is-on svg {
+  color: var(--primary);
+}
+.vote-scope-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+.vote-frames {
+  max-height: 188px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 2px 12px;
+}
+.vote-frame {
+  margin: 8px 0;
+}
+.vote-frame small {
+  display: inline;
+  margin-left: 4px;
+  color: var(--muted);
+}
+.vote-picked {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.vote-picked .pill-link {
+  margin-left: auto;
+}
+.vote-count {
+  margin: 12px 0 2px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--soft);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.vote-count.is-empty {
+  background: #fff4e5;
+  color: #9a5b00;
+}
+.vote-clock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 10px;
+  font-size: 22px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.vote-clock .pill-link {
+  margin-left: auto;
+  font-size: 13px;
+}
+.vote-clock.is-ending {
+  color: var(--danger, #e5484d);
+}
+.vote-cancel {
+  display: block;
+  margin: 10px auto 0;
+  color: var(--muted);
+}
+.results-sum {
+  margin: 4px 0 6px;
+}
+.result-swatch.is-text {
+  box-shadow: inset 0 0 0 1.5px var(--line);
+}
+/* На телефоне панель закрывает доску: пока ведущий выбирает зону, прячем её (не закрываем). */
+@media (max-width: 760px) {
+  .side-panel.is-picking {
+    display: none;
+  }
+}
+/* На телефоне подсказка переносится по строкам, кнопка «Готово» всегда видна. */
+@media (max-width: 560px) {
+  .link-banner {
+    width: calc(100vw - 24px);
+    white-space: normal;
+    justify-content: space-between;
+    line-height: 1.35;
+  }
+  .link-banner .pill-link {
+    flex-shrink: 0;
+  }
 }

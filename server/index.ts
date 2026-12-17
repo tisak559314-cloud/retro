@@ -32,6 +32,7 @@ import {
 } from './store.ts';
 import { ERR_USER_KEY } from '../shared/types.ts';
 import { clampStr, isId, newId, num, shuffle } from './util.ts';
+import { hasVoteText, isVoteTarget, normalizeVoteSettings } from '../shared/vote.ts';
 import { anonymousName } from './names.ts';
 
 const PORT = Number(process.env.PORT || 3001);
@@ -62,7 +63,8 @@ app.get('/api/boards', (req, res) => {
 
 app.post('/api/boards', (req, res) => {
   const title = clampStr(req.body?.title, 120).trim() || 'Ретроспектива';
-  const template = req.body?.template === 'blank' ? 'blank' : 'retro';
+  const t = req.body?.template;
+  const template = t === 'blank' || t === 'retro2' ? t : 'retro';
   const b = createBoard(title, template, req.body?.requireName !== false);
   res.json({ id: b.id, hostKey: b.hostKey });
 });
@@ -149,15 +151,21 @@ function voteView(b: StoredBoard, userId: string): VoteView | null {
     }
   }
   const voters = Object.values(v.votes).filter((per) => Object.values(per).some((n) => n > 0)).length;
+  // Отдали все голоса — считаем только голоса за то, что ещё есть на доске.
+  const done = Object.values(v.votes).filter(
+    (per) => Object.entries(per).reduce((s, [id, n]) => s + (Object.hasOwn(b.elements, id) ? n : 0), 0) >= v.settings.votesPerUser,
+  ).length;
   return {
     id: v.id,
     status: v.status,
     settings: v.settings,
     startedAt: v.startedAt,
     endedAt: v.endedAt,
+    endsAt: v.endsAt ?? null,
     mine: { ...(v.votes[userId] || {}) },
     totals,
     voters,
+    done,
   };
 }
 
@@ -441,23 +449,26 @@ function applyTimer(b: StoredBoard, a: TimerAction, by: string): string | null {
 
 // ───────────────────────── голосование ─────────────────────────
 
-function cleanVoteSettings(s: any): VoteSettings {
-  return {
-    title: clampStr(s?.title, 120).trim(),
-    votesPerUser: Math.round(num(s?.votesPerUser, 1, 20, 3)),
-    allowMultiple: !!s?.allowMultiple,
-    scopeFrameId: isId(s?.scopeFrameId) ? s.scopeFrameId : null,
-    hideResults: s?.hideResults !== false,
-  };
+function cleanVoteSettings(s: unknown, b: StoredBoard): VoteSettings {
+  const v = normalizeVoteSettings(s, isId, (t) => clampStr(t, 120).trim());
+  // Выбранные рамки и объекты — только те, что есть на доске.
+  const exists = (id: string) => Object.hasOwn(b.elements, id);
+  const frameIds = v.frameIds.filter(exists);
+  const itemIds = v.itemIds.filter(exists);
+  return normalizeVoteSettings({ ...v, frameIds, itemIds, scopeFrameId: undefined }, isId, (t) => clampStr(t, 120).trim());
 }
 
-function inScope(b: StoredBoard, el: BoardElement, frameId: string | null): boolean {
-  if (!frameId) return true;
-  const f = Object.hasOwn(b.elements, frameId) ? b.elements[frameId] : undefined;
-  if (!f) return true;
-  const cx = el.x + el.w / 2;
-  const cy = el.y + el.h / 2;
-  return cx >= f.x && cx <= f.x + f.w && cy >= f.y && cy <= f.y + f.h;
+/** Закончить голосование: вручную, по таймеру или когда истекло время. */
+function endVote(b: StoredBoard) {
+  const v = b.vote;
+  if (!v || v.status !== 'active') return false;
+  v.status = 'ended';
+  v.endedAt = Date.now();
+  v.endsAt = null;
+  touch(b);
+  emitVote(b);
+  io.to(roomOf(b.id)).emit('vote:ended');
+  return true;
 }
 
 // ───────────────────────── сокеты ─────────────────────────
@@ -511,6 +522,18 @@ function enforceRtc(b: StoredBoard) {
     if (p) refreshCallFlags(b, p.id);
   }
 }
+
+// Голосование со временем заканчивается само. Доски без подключённых людей проверяем при входе.
+function expireVote(b: StoredBoard) {
+  const v = b.vote;
+  if (v && v.status === 'active' && v.endsAt && Date.now() >= v.endsAt) endVote(b);
+}
+setInterval(() => {
+  for (const id of boardSockets.keys()) {
+    const b = getBoard(id);
+    if (b) expireVote(b);
+  }
+}, 1000).unref();
 
 io.on('connection', (socket: S) => {
   const ctx = (): { b: StoredBoard; p: Participant } | null => {
@@ -568,6 +591,7 @@ io.on('connection', (socket: S) => {
     refreshCallFlags(b, userId);
     touch(b);
 
+    expireVote(b);
     const res: JoinResult = { me: p, board: snapshot(b, p), userKey };
     ok(cb, res);
     emitParticipants(b);
@@ -830,7 +854,12 @@ io.on('connection', (socket: S) => {
     const c = ctx();
     if (!c) return fail(cb, 'Нет подключения к доске');
     if (!c.p.isHost) return fail(cb, 'Голосование запускает фасилитатор');
-    c.b.vote = { id: newId(), status: 'active', settings: cleanVoteSettings(raw), startedAt: Date.now(), endedAt: null, votes: {} };
+    const settings = cleanVoteSettings(raw, c.b);
+    const now = Date.now();
+    c.b.vote = {
+      id: newId(), status: 'active', settings, startedAt: now, endedAt: null,
+      endsAt: settings.durationMin ? now + settings.durationMin * 60_000 : null, votes: {},
+    };
     touch(c.b);
     emitVote(c.b);
     io.to(roomOf(c.b.id)).emit('vote:started', { by: c.p.name });
@@ -853,13 +882,13 @@ io.on('connection', (socket: S) => {
       else mine[id] = cur - 1;
     } else {
       const el = Object.hasOwn(c.b.elements, id) ? c.b.elements[id] : undefined;
-      if (!el || el.type !== 'sticky') return fail(cb, 'Голосовать можно за стикеры');
-      if (!inScope(c.b, el, v.settings.scopeFrameId)) return fail(cb, 'Этот стикер вне зоны голосования');
-      if (!(el.text || '').trim()) return fail(cb, 'Пустой стикер — сначала напишите на нём');
+      if (!el) return fail(cb, 'Этого уже нет на доске');
+      if (!isVoteTarget(el, v.settings, c.b.elements)) return fail(cb, 'Этот объект не участвует в голосовании');
+      if (!hasVoteText(el)) return fail(cb, 'Здесь пусто — сначала напишите текст');
       // Голоса за стикеры, которых больше нет, не считаются.
       const used = Object.entries(mine).reduce((s, [eid, n]) => s + (Object.hasOwn(c.b.elements, eid) ? n : 0), 0);
       if (used >= v.settings.votesPerUser) return fail(cb, 'Голоса закончились');
-      if (cur >= 1 && !v.settings.allowMultiple) return fail(cb, 'За один стикер — один голос');
+      if (cur >= 1 && !v.settings.allowMultiple) return fail(cb, 'За одну идею — один голос');
       mine[id] = cur + 1;
     }
     touch(c.b);
@@ -871,12 +900,21 @@ io.on('connection', (socket: S) => {
     const c = ctx();
     if (!c) return fail(cb, 'Нет подключения к доске');
     if (!c.p.isHost) return fail(cb, 'Только для фасилитатора');
-    if (!c.b.vote || c.b.vote.status !== 'active') return fail(cb, 'Голосование не идёт');
-    c.b.vote.status = 'ended';
-    c.b.vote.endedAt = Date.now();
+    if (!endVote(c.b)) return fail(cb, 'Голосование не идёт');
+    ok(cb);
+  });
+
+  socket.on('vote:extend', (raw: { minutes?: number }, cb: unknown) => {
+    const c = ctx();
+    if (!c) return fail(cb, 'Нет подключения к доске');
+    if (!c.p.isHost) return fail(cb, 'Только для фасилитатора');
+    const v = c.b.vote;
+    if (!v || v.status !== 'active') return fail(cb, 'Голосование не идёт');
+    const ms = Math.round(num(raw?.minutes, 1, 30, 1)) * 60_000;
+    // Без ограничения — время появляется; с ограничением — добавляется к оставшемуся.
+    v.endsAt = Math.max(v.endsAt ?? Date.now(), Date.now()) + ms;
     touch(c.b);
     emitVote(c.b);
-    io.to(roomOf(c.b.id)).emit('vote:ended');
     ok(cb);
   });
 
