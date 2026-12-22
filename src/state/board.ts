@@ -88,7 +88,50 @@ async function action<T = unknown>(event: string, payload: unknown): Promise<Ack
   return res;
 }
 
+/** Копит работу и выполняет её раз за кадр (в фоновой вкладке кадров нет — по таймеру). */
+function oncePerFrame(run: () => void) {
+  let raf = 0;
+  let timer = 0;
+  const flush = () => {
+    if (!raf) return;
+    cancelAnimationFrame(raf);
+    clearTimeout(timer);
+    raf = 0;
+    run();
+  };
+  const schedule = () => {
+    if (raf) return;
+    raf = requestAnimationFrame(flush);
+    timer = window.setTimeout(flush, 120);
+  };
+  return { schedule, flush };
+}
+
+// Когда несколько человек двигают стикеры, правки приходят сотнями в секунду.
+let remotePatches: ElementPatch[] = [];
+const remoteFrame = oncePerFrame(() => {
+  const list = remotePatches;
+  remotePatches = [];
+  if (list.length) mergePatches(list);
+});
+
+let remoteCursors = new Map<string, { x: number; y: number; t: number } | null>();
+const cursorFrame = oncePerFrame(() => {
+  const list = remoteCursors;
+  remoteCursors = new Map();
+  if (!list.size) return;
+  cursors.set((st) => {
+    const map = { ...st.map };
+    for (const [id, c] of list) {
+      if (c) map[id] = c;
+      else delete map[id];
+    }
+    return { map };
+  });
+});
+
 function applySnapshot(b: BoardSnapshot, myId: string) {
+  remotePatches = []; // снимок новее накопленных правок
   maxZ = Object.values(b.elements).reduce((m, e) => Math.max(m, e.z), 0);
   board.set({
     status: 'ready',
@@ -187,6 +230,7 @@ export function connect(payload: JoinPayload): Promise<string | null> {
     });
 
     s.on('el:add', (els: BoardElement[]) => {
+      remoteFrame.flush();
       board.set((st) => {
         const next = { ...st.elements };
         for (const e of els) {
@@ -196,8 +240,12 @@ export function connect(payload: JoinPayload): Promise<string | null> {
         return { elements: next };
       });
     });
-    s.on('el:update', (patches: ElementPatch[]) => mergePatches(patches));
+    s.on('el:update', (patches: ElementPatch[]) => {
+      remotePatches.push(...patches);
+      remoteFrame.schedule();
+    });
     s.on('el:replace', (els: BoardElement[]) => {
+      remoteFrame.flush();
       board.set((st) => {
         const next = { ...st.elements };
         for (const e of els) next[e.id] = e;
@@ -205,7 +253,10 @@ export function connect(payload: JoinPayload): Promise<string | null> {
       });
       toast('Этот элемент нельзя изменить', 'error');
     });
-    s.on('el:delete', (ids: string[]) => removeLocal(ids));
+    s.on('el:delete', (ids: string[]) => {
+      remoteFrame.flush();
+      removeLocal(ids);
+    });
     s.on('participants', (p: Record<string, Participant>) => board.set({ participants: p }));
     s.on('rooms', (r: RoomsState, now: number) => board.set({ rooms: r, serverOffset: now - Date.now() }));
     s.on('vote', (v: VoteView | null) => board.set({ vote: v }));
@@ -219,12 +270,8 @@ export function connect(payload: JoinPayload): Promise<string | null> {
       });
     });
     s.on('cursor', (c: { userId: string; x: number | null; y: number | null }) => {
-      cursors.set((st) => {
-        const map = { ...st.map };
-        if (c.x === null || c.y === null) delete map[c.userId];
-        else map[c.userId] = { x: c.x, y: c.y, t: Date.now() };
-        return { map };
-      });
+      remoteCursors.set(c.userId, c.x === null || c.y === null ? null : { x: c.x, y: c.y, t: Date.now() });
+      cursorFrame.schedule();
     });
     s.on('board:meta', (m: { title: string }) => board.set({ title: m.title }));
     s.on('board:deleted', () => board.set({ status: 'deleted' }));
@@ -270,6 +317,8 @@ export function disconnect() {
   socket = null;
   joinPayload = null;
   outbox = [];
+  remotePatches = [];
+  remoteCursors.clear();
   pending.clear();
   history.undo = [];
   history.redo = [];
@@ -401,6 +450,8 @@ export function snapshotFields(patches: ElementPatch[]): ElementPatch[] {
  * prev — состояние до начала жеста, чтобы отмена вернула исходное положение.
  */
 export function patchElements(patches: ElementPatch[], opts: { live?: boolean; prev?: ElementPatch[]; record?: boolean } = {}) {
+  // Сначала чужие правки, пришедшие раньше, — иначе они легли бы поверх своей.
+  remoteFrame.flush();
   const valid = patches.filter((p) => board.get().elements[p.id]);
   if (!valid.length) return;
   const before = opts.prev ?? snapshotFields(valid);
@@ -410,6 +461,7 @@ export function patchElements(patches: ElementPatch[], opts: { live?: boolean; p
 }
 
 export function deleteElements(ids: string[], rec = true) {
+  remoteFrame.flush();
   const els = board.get().elements;
   const victims = ids.map((id) => els[id]).filter((e): e is BoardElement => !!e && canEdit(e));
   if (!victims.length) return;

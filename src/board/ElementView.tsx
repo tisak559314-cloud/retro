@@ -2,9 +2,10 @@
 import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react';
 import { Lock, Minus, Plus, ThumbsUp } from 'lucide-react';
 import type { BoardElement, ElementPatch } from '../../shared/types.ts';
-import { RichText, fitFontSize, measureHeight, stickyMaxFont, stickyPadding } from '../lib/text.tsx';
+import { MIN_FONT, RichText, fitFontSize, measureHeight, stickyMaxFont, stickyPadding } from '../lib/text.tsx';
 import { api, deleteElements, patchElements } from '../state/board.ts';
 import { ui } from '../state/ui.ts';
+import { view } from '../state/view.ts';
 
 export interface VoteProps {
   active: boolean;
@@ -20,19 +21,16 @@ interface Props {
   selected: boolean;
   editing: boolean;
   isHost: boolean;
-  zoom: number;
   vote: VoteProps | null;
 }
 
-function ElementViewInner({ el, selected, editing, isHost, zoom, vote }: Props) {
+function ElementViewInner({ el, selected, editing, isHost, vote }: Props) {
   const base: CSSProperties = { left: el.x, top: el.y, width: el.w, height: el.h };
 
   if (el.type === 'frame') {
     return (
       <div className={`el el-frame${selected ? ' is-selected' : ''}`} style={{ ...base, background: el.color || '#fff' }} data-frame={el.id}>
-        <div className="frame-title" data-id={el.id} style={{ transform: `scale(${1 / zoom})`, maxWidth: Math.max(24, el.w * zoom) }} title={el.title || 'Рамка'}>
-          {el.title || 'Рамка'}
-        </div>
+        <FrameTitle el={el} />
       </div>
     );
   }
@@ -97,7 +95,7 @@ function ElementViewInner({ el, selected, editing, isHost, zoom, vote }: Props) 
   const timer = !!el.timerMin && isHost;
   return (
     <div
-      className={`el el-${el.type}${selected ? ' is-selected' : ''}${timer ? ' is-timer' : ''}`}
+      className={`el el-${el.type}${selected ? ' is-selected' : ''}${timer ? ' is-timer' : ''}${el.type === 'shape' && (editing || mayOverflow(el, pad)) ? ' is-clip' : ''}`}
       data-id={el.id}
       style={style}
       title={timer ? `Нажмите, чтобы запустить таймер на ${el.timerMin} мин` : undefined}
@@ -108,13 +106,42 @@ function ElementViewInner({ el, selected, editing, isHost, zoom, vote }: Props) 
         <div className="el-text">{el.text ? <RichText text={el.text} /> : <span className="placeholder">{el.placeholder || ''}</span>}</div>
       )}
       {el.locked && isHost && selected && (
-        <span className="lock-badge" style={{ transform: `scale(${1 / zoom})` }}>
-          <Lock size={12} />
-        </span>
+        <LockBadge />
       )}
       {vote && <VoteControls el={el} vote={vote} />}
     </div>
   );
+}
+
+/** Название рамки не меняет размер на экране, поэтому следит за масштабом само. */
+function FrameTitle({ el }: { el: BoardElement }) {
+  const zoom = view.use((s) => s.camera.zoom);
+  return (
+    <div className="frame-title" data-id={el.id} style={{ transform: `scale(${1 / zoom})`, maxWidth: Math.max(24, el.w * zoom) }} title={el.title || 'Рамка'}>
+      {el.title || 'Рамка'}
+    </div>
+  );
+}
+
+function LockBadge() {
+  const zoom = view.use((s) => s.camera.zoom);
+  return (
+    <span className="lock-badge" style={{ transform: `scale(${1 / zoom})` }}>
+      <Lock size={12} />
+    </span>
+  );
+}
+
+/**
+ * Может ли текст не поместиться в фигуру. Обрезка — отдельный слой для браузера, и сотни
+ * таких слоёв тормозят доску, поэтому включаем её только там, где она нужна (оценка с запасом).
+ */
+function mayOverflow(el: BoardElement, pad: number): boolean {
+  if (!el.text && !el.placeholder) return false;
+  const fs = el.fontSize || 16;
+  const perLine = Math.max(1, Math.floor((el.w - pad * 2) / (fs * 0.68)));
+  const lines = (el.text || el.placeholder || '').split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / perLine)), 0);
+  return lines * fs * 1.35 > el.h - pad * 2;
 }
 
 function Sticky({ el, selected, editing, vote }: { el: BoardElement; selected: boolean; editing: boolean; vote: VoteProps | null }) {
@@ -123,7 +150,7 @@ function Sticky({ el, selected, editing, vote }: { el: BoardElement; selected: b
   const size = fitFontSize(el.text || ' ', el.w - pad * 2, el.h - pad * 2, max, el.fontWeight || 400);
   return (
     <div
-      className={`el el-sticky${selected ? ' is-selected' : ''}`}
+      className={`el el-sticky${selected ? ' is-selected' : ''}${editing || size <= MIN_FONT ? ' is-clip' : ''}`}
       data-id={el.id}
       style={{ left: el.x, top: el.y, width: el.w, height: el.h, background: el.color || '#FFF9B1', padding: pad, fontSize: size }}
     >
@@ -253,13 +280,11 @@ function TextEditor({ el, fontSize }: { el: BoardElement; fontSize: number }) {
 }
 
 export const ElementView = memo(ElementViewInner, (a, b) => {
-  const zoomMatters = a.el.type === 'frame' || (a.el.locked && a.selected);
   return (
     a.el === b.el &&
     a.selected === b.selected &&
     a.editing === b.editing &&
     a.isHost === b.isHost &&
-    (!zoomMatters || a.zoom === b.zoom) &&
     !!a.vote === !!b.vote &&
     a.vote?.active === b.vote?.active &&
     a.vote?.canAdd === b.vote?.canAdd &&

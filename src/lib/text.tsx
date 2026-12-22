@@ -51,8 +51,11 @@ function getMeas(): HTMLDivElement {
   return meas;
 }
 
+/** Мельче не делаем: если и так не влезло, текст обрезается. */
+export const MIN_FONT = 6;
+
 /** Самый крупный размер шрифта, при котором текст помещается в прямоугольник. */
-export function fitFontSize(text: string, w: number, h: number, max: number, weight = 400, min = 6): number {
+export function fitFontSize(text: string, w: number, h: number, max: number, weight = 400, min = MIN_FONT): number {
   const t = stripMarks(text || '');
   if (!t.trim()) return max;
   const key = `${w}|${h}|${max}|${weight}|${t}`;

@@ -30,9 +30,8 @@ export function goToFrame(f: BoardElement) {
 
 export function FramesNav() {
   const frames = useFrames();
-  const camera = view.use((s) => s.camera);
-  const width = view.use((s) => s.width);
-  const height = view.use((s) => s.height);
+  // Если камера ещё летит к шагу — текущим считаем тот, куда она летит.
+  const currentIdx = view.use(() => frameIndexAt(frames, destinationTarget()));
   const meP = useMe();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -44,9 +43,6 @@ export function FramesNav() {
     window.addEventListener('pointerdown', onDown, true);
     return () => window.removeEventListener('pointerdown', onDown, true);
   }, [open]);
-
-  // Если камера ещё летит к шагу — текущим считаем тот, куда она летит.
-  const currentIdx = useMemo(() => frameIndexAt(frames, destinationTarget()), [frames, camera, width, height]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!frames.length) return null;
   const cur = frames[currentIdx];
@@ -117,7 +113,7 @@ export function FramesNav() {
 }
 
 export function ZoomControls() {
-  const zoom = view.use((s) => s.camera.zoom);
+  const percent = view.use((s) => Math.round(s.camera.zoom * 100));
   const width = view.use((s) => s.width);
   const height = view.use((s) => s.height);
   return (
@@ -129,7 +125,7 @@ export function ZoomControls() {
         <Minus size={17} />
       </button>
       <button type="button" className="zoom-val" onClick={() => zoomToLevel(1)} title="100%">
-        {Math.round(zoom * 100)}%
+        {percent}%
       </button>
       <button type="button" className="icon-btn" onClick={() => zoomAt(width / 2, height / 2, 1.25)} aria-label="Приблизить">
         <Plus size={17} />

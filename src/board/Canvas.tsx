@@ -1,6 +1,6 @@
 // Бесконечная доска: панорама, масштаб, выделение, перетаскивание, создание элементов.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { BoardElement, ElementPatch } from '../../shared/types.ts';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { BoardElement, ElementPatch, Participant, RoomsState } from '../../shared/types.ts';
 import { DEFAULT_STICKY, ROOM_COLORS } from '../../shared/palette.ts';
 import { randomId } from '../lib/identity.ts';
 import {
@@ -84,7 +84,6 @@ function sortElements(els: Record<string, BoardElement>): BoardElement[] {
 
 export function Canvas() {
   const ref = useRef<HTMLDivElement>(null);
-  const camera = view.use((s) => s.camera);
   const elements = board.use((s) => s.elements);
   const vote = board.use((s) => s.vote);
   const rooms = board.use((s) => s.rooms);
@@ -715,11 +714,9 @@ export function Canvas() {
         const inside = Object.values(participants).filter((p) => p.online && p.roomId === r.id);
         return { room: r, area: a, color: r.color || ROOM_COLORS[i % ROOM_COLORS.length], inside };
       })
-      .filter(Boolean) as { room: (typeof rooms.rooms)[number]; area: BoardElement; color: string; inside: typeof participants[string][] }[];
+      .filter(Boolean) as RoomAreaItem[];
   }, [rooms, elements, participants]);
 
-  const gridSize = 24 * camera.zoom;
-  const showGrid = gridSize >= 6;
   const cursorClass = panning
     ? 'is-panning'
     : tool === 'hand' || spaceDown
@@ -739,81 +736,115 @@ export function Canvas() {
       onPointerLeave={() => hideCursor()}
       onDoubleClick={onDoubleClick}
       onContextMenu={(e) => e.preventDefault()}
-      style={
-        showGrid
-          ? {
-              backgroundSize: `${gridSize}px ${gridSize}px`,
-              backgroundPosition: `${camera.x}px ${camera.y}px`,
-            }
-          : { backgroundImage: 'none' }
-      }
     >
-      <div className="world" style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})` }}>
-        {sorted.map((el) => (
-          <ElementView
-            key={el.id}
-            el={el}
-            selected={selSet.has(el.id)}
-            editing={editingId === el.id}
-            isHost={isHost}
-            zoom={camera.zoom}
-            vote={voteFor ? voteFor(el) : null}
-          />
-        ))}
-        {roomAreas.map(({ room, area, color, inside }) => (
-          <div
-            key={room.id}
-            className={`room-area${myRoom?.id === room.id ? ' is-mine' : ''}`}
-            style={{ left: area.x - 6, top: area.y - 6, width: area.w + 12, height: area.h + 12, borderColor: color, borderWidth: Math.max(3, 3 / camera.zoom) }}
-          >
-            {/* Ярлык не шире самой области: при сильном отдалении он закрыл бы доску. */}
-            {area.w * camera.zoom >= 70 && (
-              <span className="room-area-tag" style={{ background: color, transform: `scale(${1 / camera.zoom})`, maxWidth: area.w * camera.zoom + 12 }}>
-                {room.name}
-                {inside.length > 0 && ` · ${inside.length}`}
-                {myRoom?.id === room.id && ' · вы здесь'}
-              </span>
-            )}
-          </div>
-        ))}
-        {marquee && <div className="marquee" style={{ left: marquee.x, top: marquee.y, width: marquee.w, height: marquee.h, borderWidth: 1 / camera.zoom }} />}
-      </div>
+      <Grid />
+      <World>
+        <Elements sorted={sorted} selected={selSet} editingId={editingId} isHost={isHost} voteFor={voteFor} />
+        {roomAreas.length > 0 && <RoomAreas areas={roomAreas} myRoomId={myRoom?.id ?? null} />}
+      </World>
 
-      {voteSpot && <VoteSpotlight rects={voteSpot.rects} preview={voteSpot.preview} camera={camera} />}
-      {/* Контур каждого выделенного — видно, что именно попало под рамку. */}
-      {selBox && !editingId && (marquee || selBox.items.length > 1) &&
-        selBox.items.map((it) => (
-          <div
-            key={it.id}
-            className={`sel-item${it.type === 'dot' ? ' is-dot' : ''}`}
-            style={{ left: it.x * camera.zoom + camera.x - 1, top: it.y * camera.zoom + camera.y - 1, width: it.w * camera.zoom + 2, height: it.h * camera.zoom + 2 }}
-          />
-        ))}
-      {selBox && !editingId && !marquee && (
-        <div
-          className="sel-box"
-          style={{
-            left: selBox.x * camera.zoom + camera.x - 1,
-            top: selBox.y * camera.zoom + camera.y - 1,
-            width: selBox.w * camera.zoom + 2,
-            height: selBox.h * camera.zoom + 2,
-          }}
-        >
-          {selBox.resizable &&
-            (['nw', 'ne', 'sw', 'se'] as Handle[]).map((h) => <span key={h} className={`sel-handle h-${h}`} data-handle={h} />)}
-        </div>
-      )}
-      {selBox && !editingId && !marquee && <ContextToolbar items={selBox.items} box={selBox} camera={camera} />}
+      {voteSpot && <VoteSpotlight rects={voteSpot.rects} preview={voteSpot.preview} />}
+      {selBox && !editingId && <SelectionLayer sel={selBox} selecting={!!marquee} />}
+      {marquee && <Marquee rect={marquee} />}
       <Cursors />
     </div>
   );
+}
+
+// ── слои, которые следят за камерой ──
+// Камера меняется каждый кадр, поэтому на неё подписаны только эти маленькие компоненты:
+// сами элементы доски при движении и масштабе заново не рендерятся.
+
+const useCamera = () => view.use((s) => s.camera);
+
+function World({ children }: { children: ReactNode }) {
+  const camera = useCamera();
+  return (
+    <div className="world" style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})` }}>
+      {children}
+    </div>
+  );
+}
+
+/** Точки на фоне доски; при сильном отдалении не рисуются. */
+function Grid() {
+  const camera = useCamera();
+  const size = 24 * camera.zoom;
+  if (size < 6) return null;
+  return <div className="canvas-grid" style={{ backgroundSize: `${size}px ${size}px`, backgroundPosition: `${camera.x}px ${camera.y}px` }} />;
+}
+
+interface ElementsProps {
+  sorted: BoardElement[];
+  selected: Set<string>;
+  editingId: string | null;
+  isHost: boolean;
+  voteFor: ((el: BoardElement) => VoteProps | null) | null;
+}
+
+const Elements = memo(function Elements({ sorted, selected, editingId, isHost, voteFor }: ElementsProps) {
+  return sorted.map((el) => (
+    <ElementView key={el.id} el={el} selected={selected.has(el.id)} editing={editingId === el.id} isHost={isHost} vote={voteFor ? voteFor(el) : null} />
+  ));
+});
+
+interface RoomAreaItem {
+  room: RoomsState['rooms'][number];
+  area: BoardElement;
+  color: string;
+  inside: Participant[];
+}
+
+function RoomAreas({ areas, myRoomId }: { areas: RoomAreaItem[]; myRoomId: string | null }) {
+  const zoom = view.use((s) => s.camera.zoom);
+  return areas.map(({ room, area, color, inside }) => (
+    <div
+      key={room.id}
+      className={`room-area${myRoomId === room.id ? ' is-mine' : ''}`}
+      style={{ left: area.x - 6, top: area.y - 6, width: area.w + 12, height: area.h + 12, borderColor: color, borderWidth: Math.max(3, 3 / zoom) }}
+    >
+      {/* Ярлык не шире самой области: при сильном отдалении он закрыл бы доску. */}
+      {area.w * zoom >= 70 && (
+        <span className="room-area-tag" style={{ background: color, transform: `scale(${1 / zoom})`, maxWidth: area.w * zoom + 12 }}>
+          {room.name}
+          {inside.length > 0 && ` · ${inside.length}`}
+          {myRoomId === room.id && ' · вы здесь'}
+        </span>
+      )}
+    </div>
+  ));
+}
+
+const onScreen = (r: VoteRect, c: Camera) => ({ left: r.x * c.zoom + c.x - 1, top: r.y * c.zoom + c.y - 1, width: r.w * c.zoom + 2, height: r.h * c.zoom + 2 });
+
+function SelectionLayer({ sel, selecting }: { sel: VoteRect & { resizable: boolean; items: BoardElement[] }; selecting: boolean }) {
+  const camera = useCamera();
+  return (
+    <>
+      {/* Контур каждого выделенного — видно, что именно попало под рамку. */}
+      {(selecting || sel.items.length > 1) &&
+        sel.items.map((it) => <div key={it.id} className={`sel-item${it.type === 'dot' ? ' is-dot' : ''}`} style={onScreen(it, camera)} />)}
+      {!selecting && (
+        <div className="sel-box" style={onScreen(sel, camera)}>
+          {sel.resizable && (['nw', 'ne', 'sw', 'se'] as Handle[]).map((h) => <span key={h} className={`sel-handle h-${h}`} data-handle={h} />)}
+        </div>
+      )}
+      {!selecting && <ContextToolbar items={sel.items} box={sel} camera={camera} />}
+    </>
+  );
+}
+
+function Marquee({ rect }: { rect: VoteRect }) {
+  const c = useCamera();
+  return <div className="marquee" style={{ left: rect.x * c.zoom + c.x, top: rect.y * c.zoom + c.y, width: rect.w * c.zoom, height: rect.h * c.zoom }} />;
 }
 
 /**
  * Зона голосования: всё вокруг притушено, выбранные рамки и объекты — в светлых «окнах».
  * Рисуется в координатах экрана, чтобы не растягивать огромный слой при масштабе.
  */
-function VoteSpotlight({ rects, preview, camera }: { rects: VoteRect[]; preview: boolean; camera: Camera }) {
+function VoteSpotlight({ rects, preview }: { rects: VoteRect[]; preview: boolean }) {
+  const camera = useCamera();
   const pad = 6;
   const scr = rects.map((r) => ({
     x: r.x * camera.zoom + camera.x - pad,
