@@ -894,6 +894,15 @@ p {
   border: 1.5px solid var(--primary);
   border-radius: 2px;
 }
+.sel-item {
+  position: absolute;
+  pointer-events: none;
+  border: 1.5px solid var(--primary);
+  border-radius: 2px;
+}
+.sel-item.is-dot {
+  border-radius: 50%;
+}
 .sel-handle {
   position: absolute;
   width: 11px;

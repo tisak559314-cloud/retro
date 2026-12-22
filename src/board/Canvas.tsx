@@ -27,8 +27,8 @@ type Handle = 'nw' | 'ne' | 'sw' | 'se';
 
 type Gesture =
   | { kind: 'pan'; sx: number; sy: number; cam: Camera }
-  | { kind: 'pending'; sx: number; sy: number; cam: Camera; elId: string | null; shift: boolean }
-  | { kind: 'marquee'; wx: number; wy: number; shift: boolean; base: string[] }
+  | { kind: 'pending'; sx: number; sy: number; cam: Camera; elId: string | null }
+  | { kind: 'marquee'; wx: number; wy: number; base: string[]; before: string[] }
   | { kind: 'voteArea'; wx: number; wy: number }
   | { kind: 'votePickTap'; sx: number; sy: number; cam: Camera; areaId: string | null }
   | {
@@ -54,6 +54,27 @@ const DRAG_THRESHOLD = 4;
 
 function contains(outer: BoardElement, inner: BoardElement) {
   return inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
+}
+
+function rectFrom(ax: number, ay: number, bx: number, by: number) {
+  return { x: Math.min(ax, bx), y: Math.min(ay, by), w: Math.abs(bx - ax), h: Math.abs(by - ay) };
+}
+
+/**
+ * Что попало под рамку выделения: всё, чего она коснулась.
+ * Начали внутри доски — выбираем то, что на ней лежит (без самой доски и закреплённого фона).
+ * Начали снаружи — доски берём целиком, их содержимое отдельно не выделяем.
+ */
+function pickInMarquee(els: Record<string, BoardElement>, sx: number, sy: number, r: VoteRect): string[] {
+  const all = Object.values(els);
+  const inside = all.some((f) => f.type === 'frame' && sx >= f.x && sx <= f.x + f.w && sy >= f.y && sy <= f.y + f.h);
+  const hit = all.filter(
+    (e) =>
+      e.x <= r.x + r.w && e.x + e.w >= r.x && e.y <= r.y + r.h && e.y + e.h >= r.y &&
+      canEdit(e) && !(inside && (e.locked || e.type === 'frame')),
+  );
+  const frames = hit.filter((e) => e.type === 'frame');
+  return hit.filter((e) => e.type === 'frame' || !frames.some((f) => contains(f, e))).map((e) => e.id);
 }
 
 /** Порядок отрисовки: рамки снизу, затем по z. */
@@ -231,6 +252,7 @@ export function Canvas() {
       } else if ((g0?.kind === 'move' && g0.moved) || g0?.kind === 'resize') {
         patchElements(g0.prev, { record: false });
       }
+      if (g0?.kind === 'marquee') ui.set({ selection: g0.before });
       if (g0?.kind === 'marquee' || g0?.kind === 'voteArea') setMarquee(null);
       setPanning(false);
       const [a, b] = [...pointers.current.values()];
@@ -307,7 +329,7 @@ export function Canvas() {
 
     // Фасилитатор нажимает плашку таймера — таймер стартует.
     if (el?.timerMin && meP?.isHost && !e.shiftKey) {
-      gesture.current = { kind: 'pending', sx: p.x, sy: p.y, cam: view.get().camera, elId: el.id, shift: false };
+      gesture.current = { kind: 'pending', sx: p.x, sy: p.y, cam: view.get().camera, elId: el.id };
       return;
     }
 
@@ -349,11 +371,21 @@ export function Canvas() {
     }
 
     if (e.shiftKey) {
-      gesture.current = { kind: 'marquee', wx: w.x, wy: w.y, shift: true, base: ui.get().selection };
+      const before = ui.get().selection;
+      gesture.current = { kind: 'marquee', wx: w.x, wy: w.y, base: before, before };
       setMarquee({ x: w.x, y: w.y, w: 0, h: 0 });
       return;
     }
-    gesture.current = { kind: 'pending', sx: p.x, sy: p.y, cam: view.get().camera, elId: el?.id || null, shift: false };
+    gesture.current = { kind: 'pending', sx: p.x, sy: p.y, cam: view.get().camera, elId: el?.id || null };
+  };
+
+  /** Рисует рамку и сразу подсвечивает то, что под неё попало. */
+  const updateMarquee = (g: Extract<Gesture, { kind: 'marquee' }>, w: { x: number; y: number }) => {
+    const r = rectFrom(g.wx, g.wy, w.x, w.y);
+    setMarquee(r);
+    const next = [...new Set([...g.base, ...pickInMarquee(board.get().elements, g.wx, g.wy, r)])];
+    const cur = ui.get().selection;
+    if (next.length !== cur.length || next.some((id, i) => id !== cur[i])) ui.set({ selection: next });
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
@@ -381,14 +413,26 @@ export function Canvas() {
     }
     if (g.kind === 'pending' || g.kind === 'votePickTap') {
       if (Math.hypot(p.x - g.sx, p.y - g.sy) > DRAG_THRESHOLD) {
+        // Мышью и трекпадом тянем рамку выделения; пальцем по экрану — двигаем доску.
+        if (g.kind === 'pending' && e.pointerType !== 'touch') {
+          const s = screenToWorld(g.sx, g.sy);
+          const next: Gesture = { kind: 'marquee', wx: s.x, wy: s.y, base: [], before: ui.get().selection };
+          gesture.current = next;
+          updateMarquee(next, w);
+          return;
+        }
         gesture.current = { kind: 'pan', sx: g.sx, sy: g.sy, cam: g.cam };
         setPanning(true);
         setCamera({ ...g.cam, x: g.cam.x + p.x - g.sx, y: g.cam.y + p.y - g.sy });
       }
       return;
     }
-    if (g.kind === 'marquee' || g.kind === 'voteArea') {
-      setMarquee({ x: Math.min(g.wx, w.x), y: Math.min(g.wy, w.y), w: Math.abs(w.x - g.wx), h: Math.abs(w.y - g.wy) });
+    if (g.kind === 'marquee') {
+      updateMarquee(g, w);
+      return;
+    }
+    if (g.kind === 'voteArea') {
+      setMarquee(rectFrom(g.wx, g.wy, w.x, w.y));
       return;
     }
     if (g.kind === 'move') {
@@ -488,14 +532,9 @@ export function Canvas() {
       return;
     }
     if (g.kind === 'marquee') {
+      // Выделение уже обновлялось по ходу движения.
       setMarquee(null);
-      const w = screenToWorld(local(e).x, local(e).y);
-      const r = { x: Math.min(g.wx, w.x), y: Math.min(g.wy, w.y), w: Math.abs(w.x - g.wx), h: Math.abs(w.y - g.wy) };
-      if (r.w < 2 && r.h < 2) return;
-      const picked = Object.values(els)
-        .filter((x) => !x.locked && canEdit(x) && x.x >= r.x && x.y >= r.y && x.x + x.w <= r.x + r.w && x.y + x.h <= r.y + r.h)
-        .map((x) => x.id);
-      ui.set({ selection: [...new Set([...g.base, ...picked])] });
+      if (cancelled) ui.set({ selection: g.before });
       return;
     }
     if (g.kind === 'move') {
@@ -741,7 +780,16 @@ export function Canvas() {
       </div>
 
       {voteSpot && <VoteSpotlight rects={voteSpot.rects} preview={voteSpot.preview} camera={camera} />}
-      {selBox && !editingId && (
+      {/* Контур каждого выделенного — видно, что именно попало под рамку. */}
+      {selBox && !editingId && (marquee || selBox.items.length > 1) &&
+        selBox.items.map((it) => (
+          <div
+            key={it.id}
+            className={`sel-item${it.type === 'dot' ? ' is-dot' : ''}`}
+            style={{ left: it.x * camera.zoom + camera.x - 1, top: it.y * camera.zoom + camera.y - 1, width: it.w * camera.zoom + 2, height: it.h * camera.zoom + 2 }}
+          />
+        ))}
+      {selBox && !editingId && !marquee && (
         <div
           className="sel-box"
           style={{
@@ -755,7 +803,7 @@ export function Canvas() {
             (['nw', 'ne', 'sw', 'se'] as Handle[]).map((h) => <span key={h} className={`sel-handle h-${h}`} data-handle={h} />)}
         </div>
       )}
-      {selBox && !editingId && <ContextToolbar items={selBox.items} box={selBox} camera={camera} />}
+      {selBox && !editingId && !marquee && <ContextToolbar items={selBox.items} box={selBox} camera={camera} />}
       <Cursors />
     </div>
   );

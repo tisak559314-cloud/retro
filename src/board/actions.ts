@@ -31,9 +31,10 @@ export function duplicateSelection() {
 }
 
 export function deleteSelection() {
-  const items = editable();
+  // Закреплённое не удаляем: рамкой легко захватить доски целиком.
+  const items = editable().filter((e) => !e.locked);
   if (!items.length) {
-    if (selected().length) toast('Этот элемент закреплён', 'error');
+    if (selected().length) toast('Закреплено — сначала открепите', 'error');
     return;
   }
   deleteElements(items.map((e) => e.id));

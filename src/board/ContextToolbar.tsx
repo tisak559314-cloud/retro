@@ -92,10 +92,14 @@ export function ContextToolbar({ items, box, camera }: Props) {
           {allLocked ? <LockOpen size={17} /> : <Lock size={17} />}
         </button>
       )}
-      <span className="ctx-sep" />
-      <button type="button" className="ctx-btn danger" title="Удалить (Delete)" onClick={deleteSelection}>
-        <Trash2 size={17} />
-      </button>
+      {!allLocked && (
+        <>
+          <span className="ctx-sep" />
+          <button type="button" className="ctx-btn danger" title="Удалить (Delete)" onClick={deleteSelection}>
+            <Trash2 size={17} />
+          </button>
+        </>
+      )}
     </div>
   );
 }

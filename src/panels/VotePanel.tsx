@@ -200,7 +200,7 @@ function VoteSetup() {
 
           {draft.scope === 'items' && (
             <>
-              <div className="muted small">Выделите на доске стикеры или фигуры: щелчок, Shift+щелчок или Shift и рамка мышью.</div>
+              <div className="muted small">Выделите на доске стикеры или фигуры: щелчок, Shift+щелчок или рамка мышью.</div>
               {draft.itemIds.length > 0 && (
                 <div className="vote-picked">
                   <MousePointerClick size={16} /> Выбрано: {draft.itemIds.filter((id) => elements[id]).length}
