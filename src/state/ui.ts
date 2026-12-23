@@ -1,9 +1,10 @@
 // Состояние интерфейса: инструмент, выделение, панели, уведомления.
+import type { ArtKind } from '../../shared/art.ts';
 import { DEFAULT_STICKY } from '../../shared/palette.ts';
 import { defaultVoteSettings } from '../../shared/vote.ts';
 import { createStore } from './createStore.ts';
 
-export type Tool = 'select' | 'hand' | 'sticky' | 'text' | 'shape' | 'garland' | 'frame';
+export type Tool = 'select' | 'hand' | 'sticky' | 'text' | 'shape' | 'garland' | 'art' | 'frame';
 export type Panel = 'chat' | 'rooms' | 'vote' | 'people' | null;
 
 export interface Toast {
@@ -15,6 +16,8 @@ export interface Toast {
 export const ui = createStore({
   tool: 'select' as Tool,
   stickyColor: DEFAULT_STICKY,
+  /** Выбранный рисунок-смайлик. */
+  artKind: 'smile' as ArtKind,
   selection: [] as string[],
   editingId: null as string | null,
   panel: null as Panel,

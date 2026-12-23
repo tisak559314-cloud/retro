@@ -1,7 +1,8 @@
 // Бесконечная доска: панорама, масштаб, выделение, перетаскивание, создание элементов.
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { BoardElement, ElementPatch, Participant, RoomsState } from '../../shared/types.ts';
-import { DEFAULT_STICKY, ROOM_COLORS } from '../../shared/palette.ts';
+import { artSize } from './Art.tsx';
+import { DEFAULT_STICKY, DOT_SIZE, ROOM_COLORS, STICKY_SIZE } from '../../shared/palette.ts';
 import { randomId } from '../lib/identity.ts';
 import {
   addElements,
@@ -49,7 +50,6 @@ type Gesture =
   | { kind: 'resize'; id: string; handle: Handle; orig: BoardElement; wx: number; wy: number; prev: ElementPatch[] }
   | { kind: 'pinch'; d0: number; cam: Camera; mx: number; my: number };
 
-const STICKY = 200;
 const DRAG_THRESHOLD = 4;
 
 function contains(outer: BoardElement, inner: BoardElement) {
@@ -156,12 +156,12 @@ export function Canvas() {
   }, []);
 
   const createAt = useCallback(
-    (kind: 'sticky' | 'text' | 'shape' | 'garland' | 'frame', wx: number, wy: number) => {
+    (kind: 'sticky' | 'text' | 'shape' | 'garland' | 'art' | 'frame', wx: number, wy: number) => {
       const myId = board.get().myId || undefined;
       let el: BoardElement;
       if (kind === 'sticky') {
         el = {
-          id: randomId(), type: 'sticky', x: Math.round(wx - STICKY / 2), y: Math.round(wy - STICKY / 2), w: STICKY, h: STICKY, z: nextZ(),
+          id: randomId(), type: 'sticky', x: Math.round(wx - STICKY_SIZE / 2), y: Math.round(wy - STICKY_SIZE / 2), w: STICKY_SIZE, h: STICKY_SIZE, z: nextZ(),
           color: zoneColorAt(wx, wy) || ui.get().stickyColor || DEFAULT_STICKY, text: '', authorId: myId,
         };
       } else if (kind === 'text') {
@@ -172,13 +172,17 @@ export function Canvas() {
           radius: 16, fontSize: 18, align: 'center', vAlign: 'middle', authorId: myId,
         };
       } else if (kind === 'garland') {
-        el = { id: randomId(), type: 'garland', x: Math.round(wx - 300), y: Math.round(wy - 18), w: 600, h: 36, z: nextZ(), authorId: myId };
+        el = { id: randomId(), type: 'garland', x: Math.round(wx - 300), y: Math.round(wy - 28), w: 600, h: 56, z: nextZ(), authorId: myId };
+      } else if (kind === 'art') {
+        const art = ui.get().artKind;
+        const { w, h } = artSize(art, STICKY_SIZE);
+        el = { id: randomId(), type: 'art', art, x: Math.round(wx - w / 2), y: Math.round(wy - h / 2), w, h, z: nextZ(), authorId: myId };
       } else {
         const n = Object.values(board.get().elements).filter((e) => e.type === 'frame').length + 1;
         el = { id: randomId(), type: 'frame', x: Math.round(wx - 800), y: Math.round(wy - 470), w: 1600, h: 940, z: nextZ(), color: '#FFFFFF', title: `Рамка ${n}` };
       }
       addElements([el]);
-      ui.set({ selection: [el.id], editingId: kind === 'frame' || kind === 'garland' ? null : el.id, tool: 'select' });
+      ui.set({ selection: [el.id], editingId: kind === 'frame' || kind === 'garland' || kind === 'art' ? null : el.id, tool: 'select' });
     },
     [zoneColorAt],
   );
@@ -315,7 +319,7 @@ export function Canvas() {
     }
 
     const t = ui.get().tool;
-    if (t === 'sticky' || t === 'text' || t === 'shape' || t === 'garland' || t === 'frame') {
+    if (t === 'sticky' || t === 'text' || t === 'shape' || t === 'garland' || t === 'art' || t === 'frame') {
       createAt(t, w.x, w.y);
       return;
     }
@@ -343,7 +347,8 @@ export function Canvas() {
     // Лоток с кружками: берём новый кружок и сразу тянем.
     if (el?.type === 'dispenser' && !(meP?.isHost && e.altKey)) {
       const pad = el.spawn === 'sticky';
-      const size = pad ? STICKY : 30;
+      // В ряду кружки нарисованы крупно — такой же и берём.
+      const size = pad ? STICKY_SIZE : el.look === 'row' ? 30 : DOT_SIZE;
       const dot: BoardElement = pad
         ? { id: randomId(), type: 'sticky', x: Math.round(w.x - size / 2), y: Math.round(w.y - size / 2), w: size, h: size, z: nextZ(), color: el.color, text: '', authorId: meP?.id }
         : { id: randomId(), type: 'dot', x: Math.round(w.x - size / 2), y: Math.round(w.y - size / 2), w: size, h: size, z: nextZ(), color: el.color, authorId: meP?.id };
@@ -486,6 +491,13 @@ export function Canvas() {
         if (g.handle.includes('w')) x = o.x + o.w - s;
         if (g.handle.includes('n')) y = o.y + o.h - s;
         ww = hh = s;
+      } else if (o.type === 'art' && !e.shiftKey) {
+        // Рисунок сохраняет пропорции.
+        const k = Math.max(ww / o.w, hh / o.h);
+        ww = o.w * k;
+        hh = o.h * k;
+        if (g.handle.includes('w')) x = o.x + o.w - ww;
+        if (g.handle.includes('n')) y = o.y + o.h - hh;
       }
       patchElements([{ id: o.id, x: Math.round(x), y: Math.round(y), w: Math.round(ww), h: Math.round(hh) }], { live: true });
     }
@@ -599,23 +611,11 @@ export function Canvas() {
           return { elements: next };
         });
         if (d.type === 'sticky') {
-          // Просто нажали на стопку — кладём стикер рядом, справа от неё, лесенкой.
+          // Просто нажали на стопку — кладём стикер на первое свободное место в зоне рядом.
           let placed = d;
           if (!g.moved) {
             const src = Object.values(els).find((x) => x.type === 'dispenser' && x.spawn === 'sticky' && d.x + d.w / 2 >= x.x && d.x + d.w / 2 <= x.x + x.w && d.y + d.h / 2 >= x.y - 10 && d.y + d.h / 2 <= x.y + x.h + 10);
-            if (src) {
-              // Справа от стопки или под ней — где стикер целиком помещается в зону для стикеров.
-              const fits = (x: number, y: number) =>
-                Object.values(els).some((z) => z.stickyColor && x >= z.x && x + d.w <= z.x + z.w && y >= z.y && y + d.h <= z.y + z.h);
-              const spots = [
-                { x: src.x + src.w + 40, y: src.y + src.h - d.h, dx: 16, dy: -16 },
-                { x: src.x, y: src.y + src.h + 40, dx: 16, dy: 16 },
-              ];
-              const s = spots.find((c) => fits(c.x, c.y)) ?? spots[0];
-              let n = 0;
-              while (n < 12 && Object.values(els).some((x) => x.type === 'sticky' && x.id !== d.id && Math.abs(x.x - (s.x + n * s.dx)) < 8 && Math.abs(x.y - (s.y + n * s.dy)) < 8)) n++;
-              placed = { ...d, x: s.x + n * s.dx, y: s.y + n * s.dy };
-            }
+            if (src) placed = { ...d, ...freeSpot(src, d, els) };
           }
           addElements([placed]);
           ui.set({ selection: [placed.id], editingId: placed.id });
@@ -705,7 +705,7 @@ export function Canvas() {
       ui.set({ selection: [el.id], editingId: el.id });
       return;
     }
-    if (el?.type === 'dot' || el?.type === 'dispenser' || el?.type === 'garland' || el?.timerMin || hit?.closest('[data-link]')) return;
+    if (el?.type === 'dot' || el?.type === 'dispenser' || el?.type === 'garland' || el?.type === 'art' || el?.timerMin || hit?.closest('[data-link]')) return;
     // Двойной клик по пустому месту или по фону шаблона — новый стикер.
     createAt('sticky', w.x, w.y);
   };
@@ -800,6 +800,32 @@ export function Canvas() {
 // Камера меняется каждый кадр, поэтому на неё подписаны только эти маленькие компоненты:
 // сами элементы доски при движении и масштабе заново не рендерятся.
 
+/** Первое свободное место для стикера в ближайшей к стопке зоне; мест нет — рядом со стопкой, лесенкой. */
+function freeSpot(src: BoardElement, d: BoardElement, els: Record<string, BoardElement>): { x: number; y: number } {
+  const GAP = 8;
+  const list = Object.values(els);
+  const stickies = list.filter((x) => x.type === 'sticky' && x.id !== d.id);
+  const dist = (z: BoardElement) => Math.max(0, z.x - (src.x + src.w), src.x - (z.x + z.w)) + Math.max(0, z.y - (src.y + src.h), src.y - (z.y + z.h));
+  const zone = list
+    .filter((z) => z.stickyColor && !contains(z, src) && dist(z) < 120 && z.w >= d.w + GAP * 2)
+    .sort((a, b) => dist(a) - dist(b))[0];
+  if (zone) {
+    const cols = Math.floor((zone.w - GAP) / (d.w + GAP));
+    const left = zone.x + (zone.w - cols * (d.w + GAP) + GAP) / 2;
+    // Сверху — подпись зоны, её не закрываем.
+    for (let y = zone.y + (zone.text ? 32 : GAP); y + d.h <= zone.y + zone.h; y += d.h + GAP) {
+      for (let c = 0; c < cols; c++) {
+        const x = left + c * (d.w + GAP);
+        if (!stickies.some((s) => s.x < x + d.w && s.x + s.w > x && s.y < y + d.h && s.y + s.h > y)) return { x: Math.round(x), y: Math.round(y) };
+      }
+    }
+  }
+  const at = (n: number) => ({ x: src.x + src.w + 24 + n * 12, y: src.y + src.h - d.h + n * 12 });
+  let n = 0;
+  while (n < 12 && stickies.some((s) => Math.abs(s.x - at(n).x) < 8 && Math.abs(s.y - at(n).y) < 8)) n++;
+  return at(n);
+}
+
 const useCamera = () => view.use((s) => s.camera);
 
 /** Такт мигания, мс. Гаснет треть лампочек по очереди — ровно и без резких вспышек. */
@@ -833,8 +859,16 @@ function useBlink() {
 function World({ children }: { children: ReactNode }) {
   const camera = useCamera();
   const ref = useBlink();
+  // Пока доска движется, браузер тянет готовую картинку — это плавно. Остановилась — снимаем
+  // подсказку, и он перерисовывает её в новом масштабе, иначе текст и рисунки остаются мутными.
+  useEffect(() => {
+    const world = ref.current;
+    world?.classList.add('is-moving');
+    const t = window.setTimeout(() => world?.classList.remove('is-moving'), 140);
+    return () => clearTimeout(t);
+  }, [camera, ref]);
   return (
-    <div className="world" ref={ref} style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})` }}>
+    <div className="world" ref={ref} style={{ transform: `translate3d(${camera.x}px, ${camera.y}px, 0) scale(${camera.zoom})` }}>
       {children}
     </div>
   );

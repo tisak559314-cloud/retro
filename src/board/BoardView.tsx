@@ -5,6 +5,7 @@ import { api, board, canEdit, redo, undo, useMe } from '../state/board.ts';
 import { ui, type Panel } from '../state/ui.ts';
 import { boundsOf, fitRect, view, zoomAt } from '../state/view.ts';
 import { leaveCall, syncChannel } from '../rtc/call.ts';
+import { ArtDefs } from './Art.tsx';
 import { Canvas } from './Canvas.tsx';
 import { Toolbar } from './Toolbar.tsx';
 import { TopLeft, TopRight } from './TopBar.tsx';
@@ -213,6 +214,7 @@ export function BoardView() {
         KeyT: { tool: 'text', selection: [] },
         KeyR: { tool: 'shape', selection: [] },
         KeyG: { tool: 'garland', selection: [] },
+        KeyE: { tool: 'art', selection: [] },
       };
       if (tools[code]) {
         ui.set(tools[code]);
@@ -252,6 +254,7 @@ export function BoardView() {
 
   return (
     <div className="board-screen">
+      <ArtDefs />
       <Canvas />
       <TopLeft />
       <TopCenter />

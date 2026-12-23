@@ -1,9 +1,11 @@
 // Левая панель инструментов.
-import { Frame, Hand, MousePointer2, Redo2, Sparkles, Square, StickyNote, Type, Undo2 } from 'lucide-react';
+import { Frame, Hand, MousePointer2, Redo2, Smile, Sparkles, Square, StickyNote, Type, Undo2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { STICKY_COLORS } from '../../shared/palette.ts';
 import { redo, undo, useMe } from '../state/board.ts';
 import { ui, type Tool } from '../state/ui.ts';
+import { ART_KINDS } from '../../shared/art.ts';
+import { ArtIcon, artName } from './Art.tsx';
 
 const TOOLS: { id: Tool; label: string; key: string; icon: ReactNode; host?: boolean }[] = [
   { id: 'select', label: 'Выбор', key: 'V', icon: <MousePointer2 size={20} /> },
@@ -11,6 +13,7 @@ const TOOLS: { id: Tool; label: string; key: string; icon: ReactNode; host?: boo
   { id: 'sticky', label: 'Стикер', key: 'N', icon: <StickyNote size={20} /> },
   { id: 'text', label: 'Текст', key: 'T', icon: <Type size={20} /> },
   { id: 'shape', label: 'Фигура', key: 'R', icon: <Square size={20} /> },
+  { id: 'art', label: 'Смайлик', key: 'E', icon: <Smile size={20} /> },
   { id: 'garland', label: 'Гирлянда', key: 'G', icon: <Sparkles size={20} /> },
   { id: 'frame', label: 'Рамка', key: 'F', icon: <Frame size={20} />, host: true },
 ];
@@ -18,6 +21,7 @@ const TOOLS: { id: Tool; label: string; key: string; icon: ReactNode; host?: boo
 export function Toolbar() {
   const tool = ui.use((s) => s.tool);
   const stickyColor = ui.use((s) => s.stickyColor);
+  const artKind = ui.use((s) => s.artKind);
   const meP = useMe();
   return (
     <div className="ui-layer toolbar-wrap">
@@ -48,6 +52,23 @@ export function Toolbar() {
               title={c.name}
               onClick={() => ui.set({ stickyColor: c.fill })}
             />
+          ))}
+          <span className="palette-hint">Кликните на доске</span>
+        </div>
+      )}
+      {tool === 'art' && (
+        <div className="panel art-palette">
+          {ART_KINDS.map((k) => (
+            <button
+              key={k}
+              type="button"
+              className={`art-pick${artKind === k ? ' is-on' : ''}`}
+              aria-label={artName(k)}
+              title={artName(k)}
+              onClick={() => ui.set({ artKind: k })}
+            >
+              <ArtIcon kind={k} />
+            </button>
           ))}
           <span className="palette-hint">Кликните на доске</span>
         </div>

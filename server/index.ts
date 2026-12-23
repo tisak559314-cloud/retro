@@ -33,6 +33,7 @@ import {
 import { ERR_USER_KEY } from '../shared/types.ts';
 import { clampStr, isId, newId, num, shuffle } from './util.ts';
 import { hasVoteText, isVoteTarget, normalizeVoteSettings } from '../shared/vote.ts';
+import { ART_KINDS } from '../shared/art.ts';
 import { normalizeUrl } from '../shared/link.ts';
 import { anonymousName } from './names.ts';
 
@@ -224,7 +225,7 @@ function pushChat(b: StoredBoard, m: ChatMessage) {
 
 // ───────────────────────── проверка элементов ─────────────────────────
 
-const TYPES = new Set(['frame', 'sticky', 'text', 'shape', 'dot', 'dispenser', 'garland']);
+const TYPES = new Set(['frame', 'sticky', 'text', 'shape', 'dot', 'dispenser', 'garland', 'art']);
 const COLOR_RE = /^#[0-9A-Fa-f]{3,8}$/;
 const NUM_KEYS = ['x', 'y', 'w', 'h', 'z', 'fontSize', 'fontWeight', 'radius', 'borderWidth', 'padding', 'timerMin'] as const;
 const COLOR_KEYS = ['color', 'textColor', 'borderColor', 'stickyColor'] as const;
@@ -263,6 +264,7 @@ function cleanFields(raw: any): Partial<BoardElement> {
     if (link) out.link = link;
   }
   if ([0, 1, 2, 3].includes(src.blink)) out.blink = src.blink;
+  if ((ART_KINDS as readonly string[]).includes(src.art)) out.art = src.art;
   if (src.spawn === 'sticky') out.spawn = 'sticky';
   if (src.look === 'row') out.look = 'row';
   return out;
@@ -627,6 +629,7 @@ io.on('connection', (socket: S) => {
       if (Object.keys(c.b.elements).length >= MAX_ELEMENTS) break;
       if (!c.p.isHost && (r.type === 'frame' || r.type === 'dispenser')) continue;
       const f = cleanFields(r);
+      if (r.type === 'art' && !f.art) continue;
       if (!c.p.isHost) f.locked = false;
       // Ведущий, отменяя удаление, возвращает элемент прежнему автору.
       const authorId = c.p.isHost && personOf(c.b, r.authorId) ? (r.authorId as string) : c.p.id;

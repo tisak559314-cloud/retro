@@ -1,6 +1,6 @@
 // Действия над выделением: дублировать, удалить, копировать, порядок, закрепление.
 import type { BoardElement } from '../../shared/types.ts';
-import { DEFAULT_STICKY } from '../../shared/palette.ts';
+import { DEFAULT_STICKY, STICKY_SIZE } from '../../shared/palette.ts';
 import { normalizeUrl, splitLinks } from '../../shared/link.ts';
 import { randomId } from '../lib/identity.ts';
 import { addElements, board, canEdit, deleteElements, nextZ, patchElements } from '../state/board.ts';
@@ -83,7 +83,9 @@ function pasteText(text: string) {
     const h = Math.ceil(measureHeight(text, w, 20));
     el = { ...base, type: 'text', x: Math.round(c.x - w / 2), y: Math.round(c.y - h / 2), w, h, fontSize: 20, textColor: '#4262FF' };
   } else {
-    el = { ...base, type: 'sticky', x: Math.round(c.x - 100), y: Math.round(c.y - 100), w: 200, h: 200, color: ui.get().stickyColor || DEFAULT_STICKY };
+    // Длинный текст на маленьком стикере не прочитать — берём побольше.
+    const s = text.length > 80 ? STICKY_SIZE * 2 : STICKY_SIZE;
+    el = { ...base, type: 'sticky', x: Math.round(c.x - s / 2), y: Math.round(c.y - s / 2), w: s, h: s, color: ui.get().stickyColor || DEFAULT_STICKY };
   }
   addElements([el]);
   ui.set({ selection: [el.id], tool: 'select' });

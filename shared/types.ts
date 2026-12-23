@@ -1,6 +1,7 @@
 // Типы, общие для сервера и клиента.
+import type { ArtKind } from './art.ts';
 
-export type ElementType = 'frame' | 'sticky' | 'text' | 'shape' | 'dot' | 'dispenser' | 'garland';
+export type ElementType = 'frame' | 'sticky' | 'text' | 'shape' | 'dot' | 'dispenser' | 'garland' | 'art';
 
 export interface BoardElement {
   id: string;
@@ -40,6 +41,8 @@ export interface BoardElement {
   link?: string;
   /** Мигание: 1–3 — в какой такт гаснет лампочка; 0 или пусто — не мигает. */
   blink?: number;
+  /** Какой рисунок-смайлик показывает элемент art. */
+  art?: ArtKind;
   /** Ключ комнаты (A, B…) — область групповой работы. */
   roomKey?: string;
   updatedAt?: number;

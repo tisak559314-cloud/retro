@@ -6,6 +6,7 @@ import { MIN_FONT, RichText, fitFontSize, linkProps, measureHeight, stickyMaxFon
 import { api, deleteElements, patchElements } from '../state/board.ts';
 import { ui } from '../state/ui.ts';
 import { view } from '../state/view.ts';
+import { ArtIcon } from './Art.tsx';
 
 export interface VoteProps {
   active: boolean;
@@ -40,6 +41,14 @@ function ElementViewInner({ el, selected, editing, isHost, vote }: Props) {
   }
 
   if (el.type === 'garland') return <Garland el={el} />;
+
+  if (el.type === 'art') {
+    return (
+      <div className={`el el-art${selected ? ' is-selected' : ''}`} data-id={el.id} style={base}>
+        {el.art && <ArtIcon kind={el.art} />}
+      </div>
+    );
+  }
 
   if (el.type === 'dispenser' && el.spawn === 'sticky') {
     return (
@@ -118,22 +127,49 @@ function ElementViewInner({ el, selected, editing, isHost, vote }: Props) {
 
 const blinkClass = (el: BoardElement) => (el.blink ? ` blink-${el.blink}` : '');
 
-const GARLAND = ['#E5484D', '#F5C518', '#2E9E5B', '#0090FF', '#D6409F'];
+/** Лампочки гирлянды: цвет горящей и погасшей. */
+const BULBS = [
+  { on: '#F0484E', off: '#7A2E3A' },
+  { on: '#FFC92E', off: '#7F6A2C' },
+  { on: '#35B56A', off: '#22573F' },
+  { on: '#2F9BFF', off: '#234E84' },
+  { on: '#EC5BB4', off: '#743762' },
+];
+/** Колба лампочки: длина 1, цоколь сверху, носик снизу. */
+const GLASS = 'M-.15 .2C-.42 .4-.4 .76 0 1C.4 .76 .42 .4 .15 .2Z';
 
-/** Гирлянда: лампочки в два ряда на проводе. Чем она шире, тем больше лампочек. */
+/** Гирлянда: провод висит дугами, на нём лампочки с цоколем. Чем шире, тем больше лампочек; высота задаёт их размер. */
 function Garland({ el }: { el: BoardElement }) {
-  const r = Math.max(2, el.h * 0.28);
-  const n = Math.min(200, Math.max(2, Math.round((el.w - r * 2) / (r * 5)) + 1));
-  const step = (el.w - r * 2) / (n - 1);
-  const bulbs = Array.from({ length: n }, (_, i) => ({ x: r + i * step, y: i % 2 ? el.h - r : r }));
-  const wire = bulbs.map((p, i) => (i ? `C${p.x - step / 2} ${bulbs[i - 1].y} ${p.x - step / 2} ${p.y} ${p.x} ${p.y}` : `M${p.x} ${p.y}`)).join('');
+  const { w, h } = el;
+  const top = h * 0.05;
+  const sag = h * 0.36;
+  const size = h * 0.56;
+  const step = h * 0.7;
+  const arcs = Math.min(40, Math.max(1, Math.round(w / (step * 6))));
+  const arc = w / arcs;
+  const per = Math.min(12, Math.max(1, Math.round(arc / step)));
+  const wire = `M0 ${top}` + Array.from({ length: arcs }, (_, a) => `Q${arc * (a + 0.5)} ${top + sag * 2} ${arc * (a + 1)} ${top}`).join('');
   return (
-    <div className="el el-garland" data-id={el.id} style={{ left: el.x, top: el.y, width: el.w, height: el.h }}>
-      <svg width={el.w} height={el.h} aria-hidden>
-        <path d={wire} fill="none" stroke="#8C93AD" strokeWidth={Math.max(1, r * 0.18)} />
-        {bulbs.map((p, i) => (
-          <circle key={i} className={`blink-${(i % 3) + 1}`} cx={p.x} cy={p.y} r={r} fill={GARLAND[i % GARLAND.length]} />
-        ))}
+    <div className="el el-garland" data-id={el.id} style={{ left: el.x, top: el.y, width: w, height: h }}>
+      <svg width={w} height={h} aria-hidden>
+        <path d={wire} fill="none" stroke="#4E9271" strokeWidth={Math.max(1, h * 0.04)} strokeLinecap="round" />
+        {Array.from({ length: arcs * per }, (_, i) => {
+          const u = ((i % per) + 0.5) / per;
+          const c = BULBS[i % BULBS.length];
+          // Лампочки висят чуть вразнобой, как на настоящем проводе.
+          const tilt = (u - 0.5) * 22 + (i % 2 ? 5 : -5);
+          return (
+            <g key={i} transform={`translate(${arc * (Math.floor(i / per) + u)} ${top + sag * 4 * u * (1 - u)}) rotate(${tilt}) scale(${size})`}>
+              <path d={GLASS} fill={c.off} />
+              <g className={`blink-${(i % 3) + 1}`}>
+                <path d={GLASS} fill={c.on} />
+                <path d="M-.17 .42C-.23 .54-.21 .66-.12 .76" fill="none" stroke="#fff" strokeOpacity=".75" strokeWidth=".08" strokeLinecap="round" />
+              </g>
+              <rect x="-.17" y="-.05" width=".34" height=".29" rx=".06" fill="#C99A45" />
+              <path d="M-.17 .06H.17M-.17 .14H.17" stroke="#8F6A28" strokeWidth=".035" />
+            </g>
+          );
+        })}
       </svg>
     </div>
   );
@@ -182,12 +218,15 @@ function mayOverflow(el: BoardElement, pad: number): boolean {
 function Sticky({ el, selected, editing, vote }: { el: BoardElement; selected: boolean; editing: boolean; vote: VoteProps | null }) {
   const pad = stickyPadding(el.w, el.h);
   const max = stickyMaxFont(el.w, el.h, el.fontSize);
-  const size = fitFontSize(el.text || ' ', el.w - pad * 2, el.h - pad * 2, max, el.fontWeight || 400);
+  // Во время голосования внизу стоят кнопки — текст поднимаем над ними; на маленьком стикере кнопки меньше.
+  const small = Math.min(el.w, el.h) < 150;
+  const foot = vote?.active ? (small ? 26 : 40) : pad;
+  const size = fitFontSize(el.text || ' ', el.w - pad * 2, el.h - pad - foot, max, el.fontWeight || 400);
   return (
     <div
-      className={`el el-sticky${selected ? ' is-selected' : ''}${editing || size <= MIN_FONT ? ' is-clip' : ''}`}
+      className={`el el-sticky${small ? ' is-small' : ''}${selected ? ' is-selected' : ''}${editing || size <= MIN_FONT ? ' is-clip' : ''}`}
       data-id={el.id}
-      style={{ left: el.x, top: el.y, width: el.w, height: el.h, background: el.color || '#FFF9B1', padding: pad, fontSize: size }}
+      style={{ left: el.x, top: el.y, width: el.w, height: el.h, background: el.color || '#FFF9B1', padding: `${pad}px ${pad}px ${foot}px`, fontSize: size }}
     >
       {editing ? (
         <TextEditor el={el} fontSize={size} />

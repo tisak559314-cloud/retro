@@ -15,6 +15,10 @@ export const STICKY_COLORS: { key: string; name: string; fill: string }[] = [
 
 export const DEFAULT_STICKY = STICKY_COLORS[0].fill;
 
+/** Сторона нового стикера и кружка, в единицах доски. */
+export const STICKY_SIZE = 96;
+export const DOT_SIZE = 15;
+
 export const USER_COLORS = [
   '#4262FF',
   '#E5484D',
