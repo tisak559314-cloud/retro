@@ -3,7 +3,7 @@ import { DEFAULT_STICKY } from '../../shared/palette.ts';
 import { defaultVoteSettings } from '../../shared/vote.ts';
 import { createStore } from './createStore.ts';
 
-export type Tool = 'select' | 'hand' | 'sticky' | 'text' | 'shape' | 'frame';
+export type Tool = 'select' | 'hand' | 'sticky' | 'text' | 'shape' | 'garland' | 'frame';
 export type Panel = 'chat' | 'rooms' | 'vote' | 'people' | null;
 
 export interface Toast {

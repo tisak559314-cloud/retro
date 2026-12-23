@@ -103,6 +103,10 @@ export function Canvas() {
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [panning, setPanning] = useState(false);
+  /** Ссылка под нажатием: откроется, если отпустили без движения. */
+  const pressedLink = useRef<{ href: string; x: number; y: number } | null>(null);
+  const openTimer = useRef(0);
+  const lastOpen = useRef({ href: '', at: 0 });
 
   const sorted = useMemo(() => sortElements(elements), [elements]);
   const selSet = useMemo(() => new Set(selection), [selection]);
@@ -152,7 +156,7 @@ export function Canvas() {
   }, []);
 
   const createAt = useCallback(
-    (kind: 'sticky' | 'text' | 'shape' | 'frame', wx: number, wy: number) => {
+    (kind: 'sticky' | 'text' | 'shape' | 'garland' | 'frame', wx: number, wy: number) => {
       const myId = board.get().myId || undefined;
       let el: BoardElement;
       if (kind === 'sticky') {
@@ -167,12 +171,14 @@ export function Canvas() {
           id: randomId(), type: 'shape', x: Math.round(wx - 120), y: Math.round(wy - 80), w: 240, h: 160, z: nextZ(), text: '', color: '#E9EEFF',
           radius: 16, fontSize: 18, align: 'center', vAlign: 'middle', authorId: myId,
         };
+      } else if (kind === 'garland') {
+        el = { id: randomId(), type: 'garland', x: Math.round(wx - 300), y: Math.round(wy - 18), w: 600, h: 36, z: nextZ(), authorId: myId };
       } else {
         const n = Object.values(board.get().elements).filter((e) => e.type === 'frame').length + 1;
         el = { id: randomId(), type: 'frame', x: Math.round(wx - 800), y: Math.round(wy - 470), w: 1600, h: 940, z: nextZ(), color: '#FFFFFF', title: `Рамка ${n}` };
       }
       addElements([el]);
-      ui.set({ selection: [el.id], editingId: kind === 'frame' ? null : el.id, tool: 'select' });
+      ui.set({ selection: [el.id], editingId: kind === 'frame' || kind === 'garland' ? null : el.id, tool: 'select' });
     },
     [zoneColorAt],
   );
@@ -265,6 +271,8 @@ export function Canvas() {
     } catch {
       /* указатель уже отпущен */
     }
+    const linkEl = (e.target as HTMLElement).closest('[data-link]') as HTMLElement | null;
+    pressedLink.current = linkEl && e.button === 0 && !e.shiftKey && canOpenLinks() ? { href: linkEl.dataset.link!, ...p } : null;
     const w = screenToWorld(p.x, p.y);
     const target = (e.target as HTMLElement).closest('[data-id]') as HTMLElement | null;
     const targetId = target?.dataset.id || null;
@@ -307,7 +315,7 @@ export function Canvas() {
     }
 
     const t = ui.get().tool;
-    if (t === 'sticky' || t === 'text' || t === 'shape' || t === 'frame') {
+    if (t === 'sticky' || t === 'text' || t === 'shape' || t === 'garland' || t === 'frame') {
       createAt(t, w.x, w.y);
       return;
     }
@@ -483,10 +491,46 @@ export function Canvas() {
     }
   };
 
+  /** Ссылки открываем только обычным указателем: не во время выбора зоны и не другим инструментом. */
+  const canOpenLinks = () => {
+    const u = ui.get();
+    return u.tool === 'select' && !u.spaceDown && !u.votePick && !u.linkingRoomId;
+  };
+
+  const openPressedLink = (e: React.PointerEvent, g: Gesture): boolean => {
+    const link = pressedLink.current;
+    pressedLink.current = null;
+    if (!link || (g.kind !== 'pending' && g.kind !== 'move')) return false;
+    const p = local(e);
+    if ((g.kind === 'move' && g.moved) || Math.hypot(p.x - link.x, p.y - link.y) > DRAG_THRESHOLD) return false;
+    // Идёт голосование — нажатие на идею это голос, даже если в ней есть ссылка.
+    const { vote, elements: els } = board.get();
+    const id = g.kind === 'move' ? g.clickId : g.elId;
+    const el = id ? els[id] : undefined;
+    if (vote?.status === 'active' && el && isVoteTarget(el, vote.settings, els) && hasVoteText(el)) return false;
+    const go = () => {
+      // Двойной щелчок не открывает одну ссылку дважды.
+      const now = Date.now();
+      if (lastOpen.current.href === link.href && now - lastOpen.current.at < 600) return;
+      lastOpen.current = { href: link.href, at: now };
+      window.open(link.href, '_blank', 'noopener,noreferrer');
+    };
+    clearTimeout(openTimer.current);
+    // Свой стикер можно править двойным щелчком — даём на него время, прежде чем открыть ссылку.
+    if (g.kind === 'move') openTimer.current = window.setTimeout(go, 280);
+    else go();
+    return true;
+  };
+
   const endGesture = (e: React.PointerEvent, cancelled = false) => {
     pointers.current.delete(e.pointerId);
     const g = gesture.current;
     if (!g) return;
+    if (!cancelled && openPressedLink(e, g)) {
+      gesture.current = null;
+      setPanning(false);
+      return;
+    }
     if (g.kind === 'pinch') {
       if (pointers.current.size < 2) gesture.current = null;
       return;
@@ -631,6 +675,7 @@ export function Canvas() {
   }
 
   const onDoubleClick = (e: React.MouseEvent) => {
+    clearTimeout(openTimer.current);
     if ((e.target as HTMLElement).closest('.ui-layer')) return;
     // Выбор зоны голосования или области комнаты — двойной щелчок ничего не создаёт.
     if (ui.get().votePick || ui.get().linkingRoomId) return;
@@ -660,7 +705,7 @@ export function Canvas() {
       ui.set({ selection: [el.id], editingId: el.id });
       return;
     }
-    if (el?.type === 'dot' || el?.type === 'dispenser' || el?.timerMin) return;
+    if (el?.type === 'dot' || el?.type === 'dispenser' || el?.type === 'garland' || el?.timerMin || hit?.closest('[data-link]')) return;
     // Двойной клик по пустому месту или по фону шаблона — новый стикер.
     createAt('sticky', w.x, w.y);
   };
@@ -757,10 +802,33 @@ export function Canvas() {
 
 const useCamera = () => view.use((s) => s.camera);
 
+/** Такт мигания, мс. Гаснет треть лампочек по очереди — ровно и без резких вспышек. */
+const BLINK_MS = 650;
+
+/**
+ * Мигание — общий такт на всю доску: раз в 650 мс меняем один атрибут. Отдельная анимация
+ * на каждой лампочке завела бы десятки слоёв в браузере и тормозила бы доску.
+ */
+function useBlink() {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    let t = 0;
+    const timer = window.setInterval(() => {
+      if (document.hidden || !ref.current) return;
+      t = (t % 3) + 1;
+      ref.current.dataset.beat = String(t);
+    }, BLINK_MS);
+    return () => clearInterval(timer);
+  }, []);
+  return ref;
+}
+
 function World({ children }: { children: ReactNode }) {
   const camera = useCamera();
+  const ref = useBlink();
   return (
-    <div className="world" style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})` }}>
+    <div className="world" ref={ref} style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})` }}>
       {children}
     </div>
   );

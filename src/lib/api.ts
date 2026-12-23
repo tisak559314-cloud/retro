@@ -1,8 +1,8 @@
 // REST: список досок, создание, удаление.
 import type { BoardListItem } from '../../shared/types.ts';
 
-/** retro — ретро из 8 шагов, retro2 — «Ретро-квест», blank — пустая доска. */
-export type TemplateId = 'retro' | 'retro2' | 'blank';
+/** retro — ретро из 8 шагов, retro2 — новогоднее «Ретро 2», quest — «Ретро · Квест», blank — пустая доска. */
+export type TemplateId = 'retro' | 'retro2' | 'quest' | 'blank';
 
 async function json<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));

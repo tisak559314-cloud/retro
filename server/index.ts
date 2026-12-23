@@ -33,6 +33,7 @@ import {
 import { ERR_USER_KEY } from '../shared/types.ts';
 import { clampStr, isId, newId, num, shuffle } from './util.ts';
 import { hasVoteText, isVoteTarget, normalizeVoteSettings } from '../shared/vote.ts';
+import { normalizeUrl } from '../shared/link.ts';
 import { anonymousName } from './names.ts';
 
 const PORT = Number(process.env.PORT || 3001);
@@ -64,7 +65,7 @@ app.get('/api/boards', (req, res) => {
 app.post('/api/boards', (req, res) => {
   const title = clampStr(req.body?.title, 120).trim() || 'Ретроспектива';
   const t = req.body?.template;
-  const template = t === 'blank' || t === 'retro2' ? t : 'retro';
+  const template = t === 'blank' || t === 'retro2' || t === 'quest' ? t : 'retro';
   const b = createBoard(title, template, req.body?.requireName !== false);
   res.json({ id: b.id, hostKey: b.hostKey });
 });
@@ -222,11 +223,11 @@ function pushChat(b: StoredBoard, m: ChatMessage) {
 
 // ───────────────────────── проверка элементов ─────────────────────────
 
-const TYPES = new Set(['frame', 'sticky', 'text', 'shape', 'dot', 'dispenser']);
+const TYPES = new Set(['frame', 'sticky', 'text', 'shape', 'dot', 'dispenser', 'garland']);
 const COLOR_RE = /^#[0-9A-Fa-f]{3,8}$/;
 const NUM_KEYS = ['x', 'y', 'w', 'h', 'z', 'fontSize', 'fontWeight', 'radius', 'borderWidth', 'padding', 'timerMin'] as const;
 const COLOR_KEYS = ['color', 'textColor', 'borderColor', 'stickyColor'] as const;
-const OPTIONAL_KEYS = ['color', 'fontSize', 'fontWeight', 'radius', 'borderWidth', 'padding', 'textColor', 'borderColor', 'align', 'vAlign'] as const;
+const OPTIONAL_KEYS = ['color', 'fontSize', 'fontWeight', 'radius', 'borderWidth', 'padding', 'textColor', 'borderColor', 'align', 'vAlign', 'link', 'blink'] as const;
 
 function cleanFields(raw: any): Partial<BoardElement> {
   const out: Partial<BoardElement> = {};
@@ -256,6 +257,11 @@ function cleanFields(raw: any): Partial<BoardElement> {
   if ('align' in src && ['left', 'center', 'right'].includes(src.align)) out.align = src.align;
   if ('vAlign' in src && ['top', 'middle', 'bottom'].includes(src.vAlign)) out.vAlign = src.vAlign;
   if ('locked' in src && typeof src.locked === 'boolean') out.locked = src.locked;
+  if ('link' in src && src.link !== null) {
+    const link = normalizeUrl(src.link);
+    if (link) out.link = link;
+  }
+  if ([0, 1, 2, 3].includes(src.blink)) out.blink = src.blink;
   if (src.spawn === 'sticky') out.spawn = 'sticky';
   if (src.look === 'row') out.look = 'row';
   return out;

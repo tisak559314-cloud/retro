@@ -1,8 +1,8 @@
 // Отрисовка одного элемента доски.
 import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react';
-import { Lock, Minus, Plus, ThumbsUp } from 'lucide-react';
+import { ExternalLink, Lock, Minus, Plus, ThumbsUp } from 'lucide-react';
 import type { BoardElement, ElementPatch } from '../../shared/types.ts';
-import { MIN_FONT, RichText, fitFontSize, measureHeight, stickyMaxFont, stickyPadding } from '../lib/text.tsx';
+import { MIN_FONT, RichText, fitFontSize, linkProps, measureHeight, stickyMaxFont, stickyPadding } from '../lib/text.tsx';
 import { api, deleteElements, patchElements } from '../state/board.ts';
 import { ui } from '../state/ui.ts';
 import { view } from '../state/view.ts';
@@ -36,8 +36,10 @@ function ElementViewInner({ el, selected, editing, isHost, vote }: Props) {
   }
 
   if (el.type === 'dot') {
-    return <div className={`el el-dot${selected ? ' is-selected' : ''}`} data-id={el.id} style={{ ...base, background: el.color }} />;
+    return <div className={`el el-dot${selected ? ' is-selected' : ''}${blinkClass(el)}`} data-id={el.id} style={{ ...base, background: el.color }} />;
   }
+
+  if (el.type === 'garland') return <Garland el={el} />;
 
   if (el.type === 'dispenser' && el.spawn === 'sticky') {
     return (
@@ -95,7 +97,7 @@ function ElementViewInner({ el, selected, editing, isHost, vote }: Props) {
   const timer = !!el.timerMin && isHost;
   return (
     <div
-      className={`el el-${el.type}${selected ? ' is-selected' : ''}${timer ? ' is-timer' : ''}${el.type === 'shape' && (editing || mayOverflow(el, pad)) ? ' is-clip' : ''}`}
+      className={`el el-${el.type}${selected ? ' is-selected' : ''}${timer ? ' is-timer' : ''}${el.type === 'shape' && (editing || mayOverflow(el, pad)) ? ' is-clip' : ''}${blinkClass(el)}`}
       data-id={el.id}
       style={style}
       title={timer ? `Нажмите, чтобы запустить таймер на ${el.timerMin} мин` : undefined}
@@ -105,11 +107,44 @@ function ElementViewInner({ el, selected, editing, isHost, vote }: Props) {
       ) : (
         <div className="el-text">{el.text ? <RichText text={el.text} /> : <span className="placeholder">{el.placeholder || ''}</span>}</div>
       )}
+      {el.link && !editing && <LinkBadge href={el.link} outside={el.type === 'text'} />}
       {el.locked && isHost && selected && (
         <LockBadge />
       )}
       {vote && <VoteControls el={el} vote={vote} />}
     </div>
+  );
+}
+
+const blinkClass = (el: BoardElement) => (el.blink ? ` blink-${el.blink}` : '');
+
+const GARLAND = ['#E5484D', '#F5C518', '#2E9E5B', '#0090FF', '#D6409F'];
+
+/** Гирлянда: лампочки в два ряда на проводе. Чем она шире, тем больше лампочек. */
+function Garland({ el }: { el: BoardElement }) {
+  const r = Math.max(2, el.h * 0.28);
+  const n = Math.min(200, Math.max(2, Math.round((el.w - r * 2) / (r * 5)) + 1));
+  const step = (el.w - r * 2) / (n - 1);
+  const bulbs = Array.from({ length: n }, (_, i) => ({ x: r + i * step, y: i % 2 ? el.h - r : r }));
+  const wire = bulbs.map((p, i) => (i ? `C${p.x - step / 2} ${bulbs[i - 1].y} ${p.x - step / 2} ${p.y} ${p.x} ${p.y}` : `M${p.x} ${p.y}`)).join('');
+  return (
+    <div className="el el-garland" data-id={el.id} style={{ left: el.x, top: el.y, width: el.w, height: el.h }}>
+      <svg width={el.w} height={el.h} aria-hidden>
+        <path d={wire} fill="none" stroke="#8C93AD" strokeWidth={Math.max(1, r * 0.18)} />
+        {bulbs.map((p, i) => (
+          <circle key={i} className={`blink-${(i % 3) + 1}`} cx={p.x} cy={p.y} r={r} fill={GARLAND[i % GARLAND.length]} />
+        ))}
+      </svg>
+    </div>
+  );
+}
+
+/** Значок прикреплённой ссылки в углу элемента. */
+function LinkBadge({ href, outside }: { href: string; outside?: boolean }) {
+  return (
+    <a className={`link-badge${outside ? ' is-outside' : ''}`} title={href} aria-label="Открыть ссылку" {...linkProps(href)}>
+      <ExternalLink size={14} />
+    </a>
   );
 }
 
@@ -161,6 +196,7 @@ function Sticky({ el, selected, editing, vote }: { el: BoardElement; selected: b
           {el.text ? <RichText text={el.text} /> : <span className="placeholder">{el.placeholder || ''}</span>}
         </div>
       )}
+      {el.link && !editing && <LinkBadge href={el.link} />}
       {vote && <VoteControls el={el} vote={vote} />}
     </div>
   );
@@ -221,7 +257,8 @@ function TextEditor({ el, fontSize }: { el: BoardElement; fontSize: number }) {
     done.current = true;
     const text = value.current;
     if (ui.get().editingId === el.id) ui.set({ editingId: null });
-    if (autoGrow && !text.trim()) {
+    // Пустой текст убираем с доски, а поле шаблона с подсказкой остаётся ждать ввода.
+    if (autoGrow && !text.trim() && !el.placeholder) {
       deleteElements([el.id], initial.current.text !== '');
       return;
     }

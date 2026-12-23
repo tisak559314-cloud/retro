@@ -1,6 +1,6 @@
 // Главная: мои доски и создание новой ретроспективы.
 import { useEffect, useMemo, useState } from 'react';
-import { Compass, LayoutTemplate, MoreHorizontal, Plus, Square, Trash2, Users } from 'lucide-react';
+import { Compass, LayoutTemplate, TreePine, MoreHorizontal, Plus, Square, Trash2, Users } from 'lucide-react';
 import type { BoardListItem } from '../../shared/types.ts';
 import { rest, type TemplateId } from '../lib/api.ts';
 import { forgetBoard, getHostKey, getRecent, saveHostKey } from '../lib/identity.ts';
@@ -11,6 +11,8 @@ import { askConfirm, showMessage } from '../ui/Dialogs.tsx';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const STEP_COLORS = ['#4262FF', '#F76B15', '#2E9E5B', '#0090FF', '#7B61FF', '#E5484D', '#D6409F', '#D97706'];
+/** Цвета шагов «Ретро 2» — как в его рамках. */
+const RETRO2_COLORS = ['#4262FF', '#F76B15', '#2E9E5B', '#0090FF', '#7B61FF', '#E5484D', '#D6409F'];
 /** Цвета шагов «Ретро-квеста» — как в его рамках. */
 const QUEST_COLORS = ['#4262FF', '#2E9E5B', '#0090FF', '#F76B15', '#E5484D', '#7B61FF', '#D6409F', '#E5A000'];
 
@@ -79,11 +81,20 @@ export function Home() {
           </button>
           <button type="button" className="template-tile" onClick={() => setCreating('retro2')}>
             <span className="tile-strip">
+              {RETRO2_COLORS.map((c) => (
+                <span key={c} style={{ background: c }} />
+              ))}
+            </span>
+            <span className="tile-title">Ретро 2</span>
+            <span className="tile-sub">Новогоднее, 7 шагов: Follow-up, Weather Forecast, New Year Box, Secret Santa, Action Plan</span>
+          </button>
+          <button type="button" className="template-tile" onClick={() => setCreating('quest')}>
+            <span className="tile-strip">
               {QUEST_COLORS.map((c) => (
                 <span key={c} style={{ background: c }} />
               ))}
             </span>
-            <span className="tile-title">Ретро 2 · Квест</span>
+            <span className="tile-title">Ретро · Квест</span>
             <span className="tile-sub">Проверка прошлых действий, карта спринта, корзины, голосование, группы, план</span>
           </button>
         </section>
@@ -198,8 +209,13 @@ function CreateModal({ initial, onClose }: { initial: TemplateId; onClose: () =>
               <small>Комнаты для групп, голосование и таймер</small>
             </button>
             <button type="button" className={`template-opt${template === 'retro2' ? ' is-on' : ''}`} onClick={() => setTemplate('retro2')}>
+              <TreePine size={20} />
+              <b>Ретро 2</b>
+              <small>Новогоднее: погода, коробка, Тайный Санта</small>
+            </button>
+            <button type="button" className={`template-opt${template === 'quest' ? ' is-on' : ''}`} onClick={() => setTemplate('quest')}>
               <Compass size={20} />
-              <b>Ретро 2 · Квест</b>
+              <b>Ретро · Квест</b>
               <small>Карта спринта, корзины, план с помощниками</small>
             </button>
             <button type="button" className={`template-opt${template === 'blank' ? ' is-on' : ''}`} onClick={() => setTemplate('blank')}>

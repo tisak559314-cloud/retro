@@ -1,5 +1,6 @@
 // Текст на доске: **жирный** и переносы строк; подбор размера шрифта под стикер.
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, type MouseEvent, type ReactNode } from 'react';
+import { splitLinks } from '../../shared/link.ts';
 
 export function RichText({ text }: { text: string }): ReactNode {
   const lines = text.split('\n');
@@ -11,6 +12,27 @@ export function RichText({ text }: { text: string }): ReactNode {
   ));
 }
 
+// Мышью ссылку открывает доска: по нажатию без движения, иначе её нельзя было бы перетащить вместе
+// со стикером. С клавиатуры (detail = 0) работает обычный переход.
+const onLinkClick = (e: MouseEvent) => {
+  if (e.detail !== 0) e.preventDefault();
+};
+
+/** Ссылка на доске: атрибуты, по которым её узнаёт обработчик нажатий. */
+export const linkProps = (href: string) => ({ href, target: '_blank', rel: 'noopener noreferrer', draggable: false, 'data-link': href, onClick: onLinkClick });
+
+function renderLinks(text: string, key: string): ReactNode[] {
+  return splitLinks(text).map((p, i) =>
+    p.href ? (
+      <a key={`${key}-${i}`} className="el-link" title={p.href} {...linkProps(p.href)}>
+        {p.text}
+      </a>
+    ) : (
+      p.text
+    ),
+  );
+}
+
 function renderBold(line: string): ReactNode[] {
   const out: ReactNode[] = [];
   const re = /\*\*(.+?)\*\*/g;
@@ -18,11 +40,11 @@ function renderBold(line: string): ReactNode[] {
   let m: RegExpExecArray | null;
   let k = 0;
   while ((m = re.exec(line))) {
-    if (m.index > last) out.push(line.slice(last, m.index));
-    out.push(<strong key={k++}>{m[1]}</strong>);
+    if (m.index > last) out.push(...renderLinks(line.slice(last, m.index), `t${k}`));
+    out.push(<strong key={k++}>{renderLinks(m[1], 'b')}</strong>);
     last = m.index + m[0].length;
   }
-  if (last < line.length) out.push(line.slice(last));
+  if (last < line.length) out.push(...renderLinks(line.slice(last), 'end'));
   if (out.length === 0) out.push('​');
   return out;
 }

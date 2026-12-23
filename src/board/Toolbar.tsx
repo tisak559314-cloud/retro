@@ -1,5 +1,5 @@
 // Левая панель инструментов.
-import { Frame, Hand, MousePointer2, Redo2, Square, StickyNote, Type, Undo2 } from 'lucide-react';
+import { Frame, Hand, MousePointer2, Redo2, Sparkles, Square, StickyNote, Type, Undo2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { STICKY_COLORS } from '../../shared/palette.ts';
 import { redo, undo, useMe } from '../state/board.ts';
@@ -11,6 +11,7 @@ const TOOLS: { id: Tool; label: string; key: string; icon: ReactNode; host?: boo
   { id: 'sticky', label: 'Стикер', key: 'N', icon: <StickyNote size={20} /> },
   { id: 'text', label: 'Текст', key: 'T', icon: <Type size={20} /> },
   { id: 'shape', label: 'Фигура', key: 'R', icon: <Square size={20} /> },
+  { id: 'garland', label: 'Гирлянда', key: 'G', icon: <Sparkles size={20} /> },
   { id: 'frame', label: 'Рамка', key: 'F', icon: <Frame size={20} />, host: true },
 ];
 

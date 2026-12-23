@@ -472,7 +472,7 @@ function finish(b: Builder) {
   hostStrip(b, 'прочитай слова вслух. Много кружков на 1–2 во втором вопросе — убери одно действие прямо сейчас.');
 }
 
-export function buildRetroTemplate2(title: string): TemplateResult {
+export function buildQuestTemplate(title: string): TemplateResult {
   const b = new Builder();
   STEPS2.forEach((_, i) => frame(b, i));
   start(b, title);
@@ -494,6 +494,3 @@ export function buildRetroTemplate2(title: string): TemplateResult {
   }));
   return { elements, rooms };
 }
-
-/** То же под именем из описания шаблона. */
-export const buildQuestTemplate = buildRetroTemplate2;

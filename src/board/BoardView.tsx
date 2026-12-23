@@ -10,7 +10,7 @@ import { Toolbar } from './Toolbar.tsx';
 import { TopLeft, TopRight } from './TopBar.tsx';
 import { TopCenter } from './TopCenter.tsx';
 import { FramesNav, ZoomControls, fitAll } from './BottomBars.tsx';
-import { copySelection, deleteSelection, duplicateSelection, nudge, pasteClipboard, selectAll } from './actions.ts';
+import { copySelection, deleteSelection, duplicateSelection, nudge, pasteFrom, selectAll } from './actions.ts';
 import { ChatPanel } from '../panels/ChatPanel.tsx';
 import { RoomsPanel, showRoomArea } from '../panels/RoomsPanel.tsx';
 import { VotePanel } from '../panels/VotePanel.tsx';
@@ -152,15 +152,6 @@ export function BoardView() {
         duplicateSelection();
         return;
       }
-      if (mod && code === 'KeyC') {
-        copySelection();
-        return;
-      }
-      if (mod && code === 'KeyV') {
-        e.preventDefault();
-        pasteClipboard();
-        return;
-      }
       if (mod && code === 'KeyA') {
         e.preventDefault();
         selectAll();
@@ -221,6 +212,7 @@ export function BoardView() {
         KeyS: { tool: 'sticky', selection: [] },
         KeyT: { tool: 'text', selection: [] },
         KeyR: { tool: 'shape', selection: [] },
+        KeyG: { tool: 'garland', selection: [] },
       };
       if (tools[code]) {
         ui.set(tools[code]);
@@ -232,13 +224,29 @@ export function BoardView() {
       if (e.code === 'Space') ui.set({ spaceDown: false });
     };
     const onBlur = () => ui.set({ spaceDown: false });
+    // ⌘C и ⌘V — через события буфера: так видно и ссылку, скопированную в другой вкладке.
+    const boardBusy = (e: Event) => isTyping(e.target) || isTyping(document.activeElement) || !!document.querySelector('.modal-back');
+    const onCopy = (e: ClipboardEvent) => {
+      // Выделен обычный текст (например, в чате) — копируется он, а не элементы доски.
+      if (boardBusy(e) || !e.clipboardData || !window.getSelection()?.isCollapsed) return;
+      if (copySelection(e.clipboardData)) e.preventDefault();
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      if (boardBusy(e) || !e.clipboardData) return;
+      e.preventDefault();
+      pasteFrom(e.clipboardData);
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('copy', onCopy);
+    window.addEventListener('paste', onPaste);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('copy', onCopy);
+      window.removeEventListener('paste', onPaste);
     };
   }, [meP?.isHost]);
 

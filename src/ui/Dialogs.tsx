@@ -20,6 +20,8 @@ interface TextReq {
   ok: string;
   placeholder?: string;
   readOnly?: boolean;
+  /** Можно сохранить пустое поле. */
+  allowEmpty?: boolean;
   resolve: (v: string | null) => void;
 }
 type Req = ConfirmReq | TextReq;
@@ -46,7 +48,7 @@ export function showMessage(title: string, text?: string) {
   open({ kind: 'confirm', title, text, ok: 'Понятно', alertOnly: true, resolve: () => {} });
 }
 
-export function askText(o: { title: string; value?: string; ok?: string; placeholder?: string }): Promise<string | null> {
+export function askText(o: { title: string; value?: string; ok?: string; placeholder?: string; allowEmpty?: boolean }): Promise<string | null> {
   return new Promise((resolve) => open({ kind: 'text', value: '', ok: 'Сохранить', ...o, resolve }));
 }
 
@@ -110,7 +112,7 @@ function TextDialog({ req }: { req: TextReq }) {
           value={value}
           readOnly={req.readOnly}
           placeholder={req.placeholder}
-          maxLength={500}
+          maxLength={2000}
           onChange={(e) => setValue(e.target.value)}
         />
         <div className="dialog-actions">
@@ -119,7 +121,7 @@ function TextDialog({ req }: { req: TextReq }) {
               Отмена
             </button>
           )}
-          <button type="submit" className="btn btn-primary" disabled={!req.readOnly && !value.trim()}>
+          <button type="submit" className="btn btn-primary" disabled={!req.readOnly && !req.allowEmpty && !value.trim()}>
             {req.ok}
           </button>
         </div>

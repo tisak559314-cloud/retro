@@ -1,6 +1,6 @@
 // Типы, общие для сервера и клиента.
 
-export type ElementType = 'frame' | 'sticky' | 'text' | 'shape' | 'dot' | 'dispenser';
+export type ElementType = 'frame' | 'sticky' | 'text' | 'shape' | 'dot' | 'dispenser' | 'garland';
 
 export interface BoardElement {
   id: string;
@@ -36,6 +36,10 @@ export interface BoardElement {
   spawn?: 'sticky';
   /** Лоток кружков: стопкой (по умолчанию) или рядом во всю ширину. */
   look?: 'row';
+  /** Ссылка, прикреплённая к элементу (http или https). */
+  link?: string;
+  /** Мигание: 1–3 — в какой такт гаснет лампочка; 0 или пусто — не мигает. */
+  blink?: number;
   /** Ключ комнаты (A, B…) — область групповой работы. */
   roomKey?: string;
   updatedAt?: number;

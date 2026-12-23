@@ -710,6 +710,52 @@ p {
 .placeholder {
   color: rgba(5, 0, 56, 0.32);
 }
+.el-link {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+  cursor: pointer;
+}
+.el-link:hover {
+  text-decoration-thickness: 2px;
+}
+.link-badge {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 3px rgba(5, 0, 56, 0.18);
+  cursor: pointer;
+}
+.link-badge:hover {
+  background: var(--primary);
+  color: #fff;
+}
+.link-badge.is-outside {
+  right: auto;
+  left: calc(100% + 6px);
+  bottom: 50%;
+  transform: translateY(50%);
+}
+
+/* Мигание: на каждый такт гаснет своя треть лампочек */
+.world[data-beat='1'] .blink-1,
+.world[data-beat='2'] .blink-2,
+.world[data-beat='3'] .blink-3 {
+  opacity: 0.22;
+}
+.el-garland svg {
+  display: block;
+  overflow: visible;
+}
 .el-shape,
 .el-text {
   line-height: 1.35;
@@ -1485,6 +1531,9 @@ p {
 }
 .ctx-btn:hover {
   background: var(--soft);
+}
+.ctx-btn.is-on {
+  color: var(--primary);
 }
 .ctx-btn.danger:hover {
   background: var(--danger-soft);
@@ -2647,7 +2696,7 @@ p {
 }
 .template-pick {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 10px;
 }
 .template-opt {

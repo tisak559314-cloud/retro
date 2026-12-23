@@ -1,9 +1,13 @@
 // Действия над выделением: дублировать, удалить, копировать, порядок, закрепление.
 import type { BoardElement } from '../../shared/types.ts';
+import { DEFAULT_STICKY } from '../../shared/palette.ts';
+import { normalizeUrl, splitLinks } from '../../shared/link.ts';
 import { randomId } from '../lib/identity.ts';
 import { addElements, board, canEdit, deleteElements, nextZ, patchElements } from '../state/board.ts';
 import { toast, ui } from '../state/ui.ts';
+import { askText } from '../ui/Dialogs.tsx';
 import { screenToWorld, view } from '../state/view.ts';
+import { measureHeight } from '../lib/text.tsx';
 
 function selected(): BoardElement[] {
   const els = board.get().elements;
@@ -43,12 +47,49 @@ export function deleteSelection() {
 
 let clipboard: BoardElement[] = [];
 
-export function copySelection() {
-  clipboard = editable().map((e) => ({ ...e }));
-  if (clipboard.length) toast(clipboard.length === 1 ? 'Скопировано' : `Скопировано: ${clipboard.length}`);
+let clipboardKey = '';
+/** Метка в системном буфере: «последними скопировали элементы этой доски». */
+const CLIP_TYPE = 'application/x-retro-board';
+
+export function copySelection(data: DataTransfer): boolean {
+  const items = editable().map((e) => ({ ...e }));
+  if (!items.length) return false;
+  clipboard = items;
+  clipboardKey = randomId();
+  data.setData(CLIP_TYPE, clipboardKey);
+  data.setData('text/plain', items.map((e) => e.text || '').filter(Boolean).join('\n'));
+  toast(items.length === 1 ? 'Скопировано' : `Скопировано: ${items.length}`);
+  return true;
 }
 
-export function pasteClipboard() {
+/** ⌘V: элементы доски, если скопировали их, иначе — текст или ссылка из буфера. */
+export function pasteFrom(data: DataTransfer) {
+  const key = data.getData(CLIP_TYPE);
+  const text = data.getData('text/plain').trim().slice(0, 5000);
+  if ((key && key === clipboardKey) || !text) pasteClipboard();
+  else pasteText(text);
+}
+
+/** Ссылка вставляется строкой текста, всё остальное — стикером. */
+function pasteText(text: string) {
+  const { width, height } = view.get();
+  const c = screenToWorld(width / 2, height / 2);
+  const parts = splitLinks(text);
+  const isLink = parts.length === 1 && !!parts[0].href;
+  const base = { id: randomId(), z: nextZ(), text, authorId: board.get().myId || undefined };
+  let el: BoardElement;
+  if (isLink) {
+    const w = Math.min(640, Math.max(160, Math.round(text.length * 11.5)));
+    const h = Math.ceil(measureHeight(text, w, 20));
+    el = { ...base, type: 'text', x: Math.round(c.x - w / 2), y: Math.round(c.y - h / 2), w, h, fontSize: 20, textColor: '#4262FF' };
+  } else {
+    el = { ...base, type: 'sticky', x: Math.round(c.x - 100), y: Math.round(c.y - 100), w: 200, h: 200, color: ui.get().stickyColor || DEFAULT_STICKY };
+  }
+  addElements([el]);
+  ui.set({ selection: [el.id], tool: 'select' });
+}
+
+function pasteClipboard() {
   if (!clipboard.length) return;
   const { width, height } = view.get();
   const center = screenToWorld(width / 2, height / 2);
@@ -86,6 +127,33 @@ export function setColor(color: string) {
   if (!items.length) return;
   patchElements(items.map((e) => ({ id: e.id, color })));
   if (items.some((e) => e.type === 'sticky')) ui.set({ stickyColor: color });
+}
+
+export const canLink = (e: BoardElement) => e.type === 'sticky' || e.type === 'shape' || e.type === 'text';
+export const canBlink = (e: BoardElement) => e.type === 'shape' || e.type === 'dot';
+
+/** Прикрепить ссылку к выделенному; пустое поле — убрать. */
+export async function editLink() {
+  const items = editable().filter(canLink);
+  if (!items.length) return;
+  const had = items.some((e) => e.link);
+  const raw = await askText({ title: 'Ссылка', value: items.find((e) => e.link)?.link || '', placeholder: 'https://…', ok: 'Сохранить', allowEmpty: had });
+  if (raw === null) return;
+  const link = raw.trim() ? normalizeUrl(raw) : null;
+  if (raw.trim() && !link) {
+    toast('Это не похоже на ссылку. Пример: https://site.uz/page', 'error');
+    return;
+  }
+  // null — убрать поле: сервер понимает его как «вернуть по умолчанию».
+  patchElements(items.map((e) => ({ id: e.id, link: link as string })));
+}
+
+/** Включить или выключить мигание; соседние фигуры мигают по очереди, как гирлянда. */
+export function toggleBlink() {
+  const items = editable().filter(canBlink).sort((a, b) => a.x - b.x || a.y - b.y);
+  if (!items.length) return;
+  const on = items.every((e) => e.blink);
+  patchElements(items.map((e, i) => ({ id: e.id, blink: on ? 0 : (i % 3) + 1 })));
 }
 
 const SIZES = [12, 14, 16, 18, 20, 24, 32, 40, 48, 64, 80];

@@ -12,8 +12,9 @@ import type {
   TimerState,
   VoteSettings,
 } from '../shared/types.ts';
-import { buildRetroTemplate } from './template.ts';
-import { buildRetroTemplate2 } from './template2.ts';
+import { buildRetroTemplate, type TemplateResult } from './template.ts';
+import { buildRetro2Template } from './retro2.ts';
+import { buildQuestTemplate } from './quest.ts';
 import { isId, newId } from './util.ts';
 
 export interface VoteRecord {
@@ -137,13 +138,19 @@ export function listBoards(): BoardListItem[] {
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-export type TemplateId = 'retro' | 'retro2' | 'blank';
+export type TemplateId = 'retro' | 'retro2' | 'quest' | 'blank';
+
+function buildTemplate(template: TemplateId, title: string): TemplateResult {
+  if (template === 'retro') return buildRetroTemplate(title);
+  if (template === 'retro2') return buildRetro2Template();
+  if (template === 'quest') return buildQuestTemplate(title);
+  return { elements: {}, rooms: [] };
+}
 
 export function createBoard(title: string, template: TemplateId, requireName = true): StoredBoard {
   const now = Date.now();
   const id = newId(10);
-  const t =
-    template === 'retro' ? buildRetroTemplate(title) : template === 'retro2' ? buildRetroTemplate2(title) : { elements: {}, rooms: [] };
+  const t = buildTemplate(template, title);
   const board: StoredBoard = {
     id,
     title,

@@ -1,11 +1,11 @@
 // Панель над выделением: цвет, размер текста, дублировать, порядок, закрепить, удалить.
 import { useState } from 'react';
-import { AArrowDown, AArrowUp, BringToFront, Copy, Lock, LockOpen, SendToBack, Trash2 } from 'lucide-react';
+import { AArrowDown, AArrowUp, BringToFront, Copy, Lightbulb, Link, Lock, LockOpen, SendToBack, Trash2 } from 'lucide-react';
 import type { BoardElement } from '../../shared/types.ts';
 import { DOT_COLORS, SHAPE_COLORS, STICKY_COLORS } from '../../shared/palette.ts';
 import { canEdit, useMe } from '../state/board.ts';
 import type { Camera } from '../state/view.ts';
-import { bringToFront, deleteSelection, duplicateSelection, sendToBack, setColor, setLocked, stepFontSize } from './actions.ts';
+import { bringToFront, canBlink, canLink, deleteSelection, duplicateSelection, editLink, sendToBack, setColor, setLocked, stepFontSize, toggleBlink } from './actions.ts';
 
 interface Props {
   items: BoardElement[];
@@ -31,6 +31,7 @@ export function ContextToolbar({ items, box, camera }: Props) {
         : [];
   const hasText = types.has('text') || types.has('shape');
   const allLocked = editable.every((e) => e.locked);
+  const blinkable = editable.filter(canBlink);
   const onlyFrames = editable.every((e) => e.type === 'frame');
 
   const cx = (box.x + box.w / 2) * camera.zoom + camera.x;
@@ -86,6 +87,16 @@ export function ContextToolbar({ items, box, camera }: Props) {
             <SendToBack size={17} />
           </button>
         </>
+      )}
+      {editable.some(canLink) && (
+        <button type="button" className={`ctx-btn${editable.some((e) => e.link) ? ' is-on' : ''}`} title="Ссылка" onClick={() => void editLink()}>
+          <Link size={17} />
+        </button>
+      )}
+      {blinkable.length > 0 && (
+        <button type="button" className={`ctx-btn${blinkable.every((e) => e.blink) ? ' is-on' : ''}`} title="Мигание" onClick={toggleBlink}>
+          <Lightbulb size={17} />
+        </button>
       )}
       {isHost && (
         <button type="button" className="ctx-btn" title={allLocked ? 'Открепить' : 'Закрепить'} onClick={() => setLocked(!allLocked)}>
