@@ -34,6 +34,7 @@ import { ERR_USER_KEY } from '../shared/types.ts';
 import { clampStr, isId, newId, num, shuffle } from './util.ts';
 import { hasVoteText, isVoteTarget, normalizeVoteSettings } from '../shared/vote.ts';
 import { ART_KINDS } from '../shared/art.ts';
+import { center, hasPoint, isOnce, questionAt, questionOf } from '../shared/once.ts';
 import { normalizeUrl } from '../shared/link.ts';
 import { anonymousName } from './names.ts';
 
@@ -267,6 +268,7 @@ function cleanFields(raw: any): Partial<BoardElement> {
   if ((ART_KINDS as readonly string[]).includes(src.art)) out.art = src.art;
   if (src.spawn === 'sticky') out.spawn = 'sticky';
   if (src.look === 'row') out.look = 'row';
+  if (typeof src.once === 'boolean') out.once = src.once;
   return out;
 }
 
@@ -277,6 +279,31 @@ function canModify(p: Participant, el: BoardElement, fields: Partial<BoardElemen
   if (el.type === 'frame' || el.type === 'dispenser') return false;
   if (el.type === 'dot') return el.authorId === p.id;
   return true;
+}
+
+/**
+ * Кружок на вопрос, где можно поставить только один. Возвращает null, если ставить нельзя,
+ * иначе — прежние кружки этого человека, которые новый заменяет.
+ */
+function claimDot(b: StoredBoard, p: Participant, dot: BoardElement, from: unknown): string[] | null {
+  const src = isId(from) && Object.hasOwn(b.elements, from) ? b.elements[from] : undefined;
+  const q = isOnce(src) ? questionOf(src, b.elements) : questionAt(center(dot), b.elements);
+  if (!q) return [];
+  if (!hasPoint(q.card, center(dot))) return null;
+  dot.from = q.src.id;
+  const prev = Object.values(b.elements).filter((e) => e.type === 'dot' && e.from === dot.from && e.authorId === dot.authorId);
+  // Ведущий отменил удаление чужого кружка, а человек уже поставил новый — его выбор важнее.
+  if (prev.length && dot.authorId !== p.id) return null;
+  return prev.map((e) => e.id);
+}
+
+/** Участник двигает кружок: из карточки вопроса и в чужую карточку нельзя. */
+function dotMayMove(b: StoredBoard, el: BoardElement, f: Partial<BoardElement>): boolean {
+  const c = center({ ...el, ...f });
+  const src = el.from && Object.hasOwn(b.elements, el.from) ? b.elements[el.from] : undefined;
+  if (!isOnce(src)) return !questionAt(c, b.elements);
+  const q = questionOf(src, b.elements);
+  return !q || hasPoint(q.card, c);
 }
 
 // ───────────────────────── комнаты ─────────────────────────
@@ -623,7 +650,11 @@ io.on('connection', (socket: S) => {
     const c = ctx();
     if (!c) return fail(cb, 'Нет подключения к доске');
     const list = Array.isArray(raw?.elements) ? raw.elements.slice(0, 500) : [];
+    // Кружки — последними: карточка, на которой они стоят, могла вернуться той же операцией.
+    list.sort((a: any, z: any) => Number(a?.type === 'dot') - Number(z?.type === 'dot'));
     const added: BoardElement[] = [];
+    const replaced: string[] = [];
+    const refused: string[] = [];
     for (const r of list as any[]) {
       if (!isId(r?.id) || Object.hasOwn(c.b.elements, r.id) || !TYPES.has(r?.type)) continue;
       if (Object.keys(c.b.elements).length >= MAX_ELEMENTS) break;
@@ -636,11 +667,23 @@ io.on('connection', (socket: S) => {
       const el: BoardElement = {
         x: 0, y: 0, w: 100, h: 100, z: 0, ...f, id: r.id, type: r.type, authorId, updatedAt: Date.now(),
       };
+      if (el.type === 'dot') {
+        const prev = claimDot(c.b, c.p, el, r.from);
+        if (!prev) {
+          refused.push(el.id);
+          continue;
+        }
+        for (const id of prev) delete c.b.elements[id];
+        replaced.push(...prev);
+      }
       c.b.elements[el.id] = el;
       added.push(el);
     }
+    if (refused.length || replaced.length) socket.emit('el:delete', [...refused, ...replaced]);
+    if (replaced.length) socket.to(roomOf(c.b.id)).emit('el:delete', replaced);
     if (added.length) {
-      socket.to(roomOf(c.b.id)).emit('el:add', added);
+      // Два кружка одного человека в одной операции: остаётся последний.
+      socket.to(roomOf(c.b.id)).emit('el:add', added.filter((e) => Object.hasOwn(c.b.elements, e.id)));
       touch(c.b);
     }
     ok(cb, added.length);
@@ -656,7 +699,7 @@ io.on('connection', (socket: S) => {
       const el = isId(r?.id) && Object.hasOwn(c.b.elements, r.id) ? c.b.elements[r.id] : undefined;
       if (!el) continue;
       const f = cleanFields(r);
-      if (!canModify(c.p, el, f)) {
+      if (!canModify(c.p, el, f) || (el.type === 'dot' && !c.p.isHost && ('x' in f || 'y' in f) && !dotMayMove(c.b, el, f))) {
         rejected.push(el);
         continue;
       }

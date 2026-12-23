@@ -35,6 +35,14 @@ export const ui = createStore({
   votePick: null as null | 'frames' | 'area',
   /** Приглашение в комнату закрыто «позже» — для этой сессии комнат. */
   inviteDismissed: null as number | null,
+  /** Карточка вопроса, за которую не выходит кружок в руке, — обводим её красным. */
+  dotCard: null as null | { x: number; y: number; w: number; h: number },
+  /** Кружок, взятый из лотка «один на человека»: прежний на это время бледнеет. */
+  heldDot: null as null | { id: string; from: string },
+  /** Нажали на лоток, где кружок уже поставлен, — показываем, где он. */
+  foundDot: null as null | { id: string; n: number },
+  /** Карандаш у ссылки под мышкой: номер ссылки в тексте (−1 — значок в углу) и место на доске. */
+  linkPen: null as null | { id: string; index: number; x: number; y: number },
   /** Объявление ведущего во все комнаты — крупная плашка сверху. */
   announcement: null as { id: number; by: string; text: string } | null,
 });

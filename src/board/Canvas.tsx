@@ -1,7 +1,10 @@
 // Бесконечная доска: панорама, масштаб, выделение, перетаскивание, создание элементов.
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { BoardElement, ElementPatch, Participant, RoomsState } from '../../shared/types.ts';
+import { Pencil } from 'lucide-react';
 import { artSize } from './Art.tsx';
+import { editLinkAt } from './actions.ts';
+import { dotOf, isOnce, keepIn, landing, questionOf, type Question } from '../../shared/once.ts';
 import { DEFAULT_STICKY, DOT_SIZE, ROOM_COLORS, STICKY_SIZE } from '../../shared/palette.ts';
 import { randomId } from '../lib/identity.ts';
 import {
@@ -9,6 +12,7 @@ import {
   api,
   board,
   canEdit,
+  deleteElements,
   hideCursor,
   nextZ,
   patchElements,
@@ -46,6 +50,8 @@ type Gesture =
       clickId: string;
       wasSelected: boolean;
       shift: boolean;
+      /** Кружки-ответы: каждый не выходит за карточку своего вопроса. */
+      holds?: Map<string, Question>;
     }
   | { kind: 'resize'; id: string; handle: Handle; orig: BoardElement; wx: number; wy: number; prev: ElementPatch[] }
   | { kind: 'pinch'; d0: number; cam: Camera; mx: number; my: number };
@@ -246,6 +252,7 @@ export function Canvas() {
     const p = local(e);
     pointers.current.set(e.pointerId, p);
     cancelFly();
+    if (ui.get().linkPen) ui.set({ linkPen: null });
 
     // Два пальца на сенсорном экране — масштаб.
     if (pointers.current.size === 2) {
@@ -262,6 +269,7 @@ export function Canvas() {
         patchElements(g0.prev, { record: false });
       }
       if (g0?.kind === 'marquee') ui.set({ selection: g0.before });
+      releaseDot();
       if (g0?.kind === 'marquee' || g0?.kind === 'voteArea') setMarquee(null);
       setPanning(false);
       const [a, b] = [...pointers.current.values()];
@@ -352,8 +360,14 @@ export function Canvas() {
       const dot: BoardElement = pad
         ? { id: randomId(), type: 'sticky', x: Math.round(w.x - size / 2), y: Math.round(w.y - size / 2), w: size, h: size, z: nextZ(), color: el.color, text: '', authorId: meP?.id }
         : { id: randomId(), type: 'dot', x: Math.round(w.x - size / 2), y: Math.round(w.y - size / 2), w: size, h: size, z: nextZ(), color: el.color, authorId: meP?.id };
+      const q = isOnce(el) ? questionOf(el, els) : null;
+      if (q) {
+        dot.from = el.id;
+        ui.set({ dotCard: q.card, heldDot: { id: dot.id, from: el.id } });
+      }
       board.set((s) => ({ elements: { ...s.elements, [dot.id]: dot } }));
       gesture.current = {
+        holds: q ? new Map([[dot.id, q]]) : undefined,
         kind: 'move', ids: [dot.id], start: new Map([[dot.id, { x: dot.x, y: dot.y }]]), wx: w.x, wy: w.y, sx: p.x, sy: p.y,
         moved: false, prev: [], dot, clickId: dot.id, wasSelected: false, shift: false,
       };
@@ -374,10 +388,17 @@ export function Canvas() {
         for (const c of Object.values(els)) if (c.type !== 'frame' && contains(f, c)) ids.add(c.id);
       }
       const start = new Map<string, { x: number; y: number }>();
-      for (const id of ids) start.set(id, { x: els[id].x, y: els[id].y });
+      const holds = new Map<string, Question>();
+      for (const id of ids) {
+        start.set(id, { x: els[id].x, y: els[id].y });
+        const src = els[id].type === 'dot' && els[id].from ? els[els[id].from!] : undefined;
+        const q = isOnce(src) ? questionOf(src, els) : null;
+        // Карточку двигают вместе с кружками — тогда не держим.
+        if (q && !ids.has(q.card.id)) holds.set(id, q);
+      }
       gesture.current = {
         kind: 'move', ids: [...ids], start, wx: w.x, wy: w.y, sx: p.x, sy: p.y, moved: false,
-        prev: [...ids].map((id) => ({ id, x: els[id].x, y: els[id].y })), dot: null, clickId: el.id, wasSelected, shift: e.shiftKey,
+        prev: [...ids].map((id) => ({ id, x: els[id].x, y: els[id].y })), dot: null, clickId: el.id, wasSelected, shift: e.shiftKey, holds,
       };
       return;
     }
@@ -406,7 +427,10 @@ export function Canvas() {
     const w = screenToWorld(p.x, p.y);
     if (e.pointerType !== 'touch') sendCursor(w.x, w.y);
     const g = gesture.current;
-    if (!g) return;
+    if (!g) {
+      if (e.pointerType === 'mouse') hoverLink(e.target as HTMLElement);
+      return;
+    }
 
     if (g.kind === 'pinch') {
       if (pointers.current.size < 2) return;
@@ -449,22 +473,26 @@ export function Canvas() {
     }
     if (g.kind === 'move') {
       if (!g.moved && Math.hypot(p.x - g.sx, p.y - g.sy) < DRAG_THRESHOLD) return;
+      if (!g.moved && !g.dot && g.ids.length === 1 && g.holds?.size) ui.set({ dotCard: g.holds.get(g.ids[0])!.card });
       g.moved = true;
       const dx = w.x - g.wx;
       const dy = w.y - g.wy;
+      const place = (id: string) => {
+        const s = g.start.get(id)!;
+        const at = { x: Math.round(s.x + dx), y: Math.round(s.y + dy) };
+        const q = g.holds?.get(id);
+        const d = q && board.get().elements[id];
+        return d ? keepIn(q.card, { ...at, w: d.w, h: d.h }) : at;
+      };
       if (g.dot) {
-        const s = g.start.get(g.dot.id)!;
         board.set((st) => {
           const d = st.elements[g.dot!.id];
-          return d ? { elements: { ...st.elements, [d.id]: { ...d, x: Math.round(s.x + dx), y: Math.round(s.y + dy) } } } : {};
+          return d ? { elements: { ...st.elements, [d.id]: { ...d, ...place(d.id) } } } : {};
         });
         return;
       }
       patchElements(
-        g.ids.map((id) => {
-          const s = g.start.get(id)!;
-          return { id, x: Math.round(s.x + dx), y: Math.round(s.y + dy) };
-        }),
+        g.ids.map((id) => ({ id, ...place(id) })),
         { live: true },
       );
       return;
@@ -509,6 +537,27 @@ export function Canvas() {
     return u.tool === 'select' && !u.spaceDown && !u.votePick && !u.linkingRoomId;
   };
 
+  /** Мышь над ссылкой, которую можно править, — показываем рядом карандаш. */
+  const hoverLink = (target: HTMLElement) => {
+    if (target.closest('.link-pen')) return keepPen();
+    const a = target.closest('[data-link]') as HTMLElement | null;
+    const box = a?.closest('[data-id]') as HTMLElement | null;
+    const el = box ? board.get().elements[box.dataset.id!] : undefined;
+    if (!a || !box || !el || el.locked || !canEdit(el) || !canOpenLinks() || board.get().vote?.status === 'active') return dropPen();
+    // Ссылка в несколько строк — карандаш у конца последней.
+    const rects = a.getClientRects();
+    const r = rects[rects.length - 1];
+    // Издалека текст всё равно не прочитать.
+    if (!r || r.height < 7) return dropPen();
+    keepPen();
+    const index = a.classList.contains('link-badge') ? -1 : [...box.querySelectorAll('.el-link')].indexOf(a);
+    const cur = ui.get().linkPen;
+    if (cur?.id === el.id && cur.index === index) return;
+    const p = local({ clientX: r.right, clientY: r.top + r.height / 2 });
+    const w = screenToWorld(p.x, p.y);
+    ui.set({ linkPen: { id: el.id, index, x: w.x, y: w.y } });
+  };
+
   const openPressedLink = (e: React.PointerEvent, g: Gesture): boolean => {
     const link = pressedLink.current;
     pressedLink.current = null;
@@ -549,6 +598,7 @@ export function Canvas() {
     }
     gesture.current = null;
     setPanning(false);
+    releaseDot();
     const els = board.get().elements;
 
     if (g.kind === 'pending') {
@@ -621,7 +671,9 @@ export function Canvas() {
           ui.set({ selection: [placed.id], editingId: placed.id });
           return;
         }
-        addElements([d]);
+        const q = g.holds?.get(d.id);
+        if (q) dropNewDot(q, d, g.moved);
+        else addElements([d]);
         return;
       }
       if (!g.moved) {
@@ -639,6 +691,22 @@ export function Canvas() {
       const final = g.ids.filter((id) => els[id]).map((id) => ({ id, x: els[id].x, y: els[id].y }));
       if (cancelled) {
         patchElements(g.prev, { record: false });
+        return;
+      }
+      const q = g.ids.length === 1 ? g.holds?.get(g.ids[0]) : undefined;
+      if (q && els[g.ids[0]]) {
+        const to = landing(q, els[g.ids[0]]);
+        if (to && to !== 'back') {
+          patchElements([{ id: g.ids[0], ...to }], { prev: g.prev });
+          return;
+        }
+        // Вернули в лоток — ответ снят; отпустили мимо ответов — кружок возвращается на место.
+        patchElements(g.prev, { record: false });
+        if (to === 'back') {
+          deleteElements([g.ids[0]]);
+          ui.set({ selection: [] });
+          toast('Кружок убран');
+        } else toast('Поставьте кружок на один из ответов');
         return;
       }
       patchElements(final, { prev: g.prev });
@@ -778,7 +846,10 @@ export function Canvas() {
       onPointerMove={onPointerMove}
       onPointerUp={(e) => endGesture(e)}
       onPointerCancel={(e) => endGesture(e, true)}
-      onPointerLeave={() => hideCursor()}
+      onPointerLeave={() => {
+        hideCursor();
+        dropPen();
+      }}
       onDoubleClick={onDoubleClick}
       onContextMenu={(e) => e.preventDefault()}
     >
@@ -791,6 +862,8 @@ export function Canvas() {
       {voteSpot && <VoteSpotlight rects={voteSpot.rects} preview={voteSpot.preview} />}
       {selBox && !editingId && <SelectionLayer sel={selBox} selecting={!!marquee} />}
       {marquee && <Marquee rect={marquee} />}
+      <DotCard />
+      <LinkPen />
       <Cursors />
     </div>
   );
@@ -921,6 +994,76 @@ function RoomAreas({ areas, myRoomId }: { areas: RoomAreaItem[]; myRoomId: strin
       )}
     </div>
   ));
+}
+
+const releaseDot = () => {
+  if (ui.get().dotCard || ui.get().heldDot) ui.set({ dotCard: null, heldDot: null });
+};
+
+let penTimer = 0;
+const keepPen = () => {
+  clearTimeout(penTimer);
+  penTimer = 0;
+};
+/** Прячем карандаш не сразу: до него ещё нужно довести мышь. */
+const dropPen = () => {
+  if (!penTimer && ui.get().linkPen) {
+    penTimer = window.setTimeout(() => {
+      penTimer = 0;
+      ui.set({ linkPen: null });
+    }, 350);
+  }
+};
+
+function LinkPen() {
+  const pen = ui.use((s) => s.linkPen);
+  const el = board.use((s) => (pen ? s.elements[pen.id] : undefined));
+  const editing = ui.use((s) => !!s.editingId);
+  const { camera, width } = view.use((s) => s);
+  if (!pen || !el || el.locked || editing) return null;
+  const SIZE = 42;
+  return (
+    <div className="ui-layer link-pen" style={{ left: Math.min(pen.x * camera.zoom + camera.x, width - SIZE), top: pen.y * camera.zoom + camera.y }} onDoubleClick={(e) => e.stopPropagation()}>
+      <button
+        type="button"
+        title="Изменить ссылку"
+        aria-label="Изменить ссылку"
+        onClick={() => {
+          keepPen();
+          ui.set({ linkPen: null });
+          void editLinkAt(pen.id, pen.index);
+        }}
+      >
+        <Pencil size={16} />
+      </button>
+    </div>
+  );
+}
+
+let foundTimer = 0;
+
+/** Кружок из лотка «один на человека»: первый ставим, следующий переносит прежний. */
+function dropNewDot(q: Question, d: BoardElement, moved: boolean) {
+  const old = dotOf(q.src.id, d.authorId, board.get().elements);
+  if (!moved) {
+    if (!old) return toast('Потяните кружок на свой ответ');
+    ui.set((s) => ({ foundDot: { id: old.id, n: (s.foundDot?.n || 0) + 1 } }));
+    clearTimeout(foundTimer);
+    foundTimer = window.setTimeout(() => ui.set({ foundDot: null }), 1300);
+    return;
+  }
+  const to = landing(q, d);
+  if (to === 'back') return;
+  if (!to) return toast('Поставьте кружок на один из ответов');
+  if (old) patchElements([{ id: old.id, ...to, z: d.z }]);
+  else addElements([{ ...d, ...to }]);
+}
+
+/** Красная рамка вокруг вопроса, пока кружок в руке. */
+function DotCard() {
+  const card = ui.use((s) => s.dotCard);
+  const camera = useCamera();
+  return card && <div className="dot-card" style={{ ...onScreen(card, camera), borderRadius: 22 * camera.zoom }} />;
 }
 
 const onScreen = (r: VoteRect, c: Camera) => ({ left: r.x * c.zoom + c.x - 1, top: r.y * c.zoom + c.y - 1, width: r.w * c.zoom + 2, height: r.h * c.zoom + 2 });

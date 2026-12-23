@@ -362,6 +362,18 @@ p {
   font-weight: 600;
   color: var(--ink-2);
 }
+.field-error {
+  font-size: 13px;
+  font-style: normal;
+  color: var(--danger);
+}
+.field input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+.link-remove {
+  margin-right: auto;
+  color: var(--danger);
+}
 .field-opt {
   font-style: normal;
   font-weight: 500;
@@ -722,6 +734,28 @@ p {
 .el-link:hover {
   text-decoration-thickness: 2px;
 }
+/* Карандаш у ссылки: одного размера на экране при любом масштабе */
+.link-pen {
+  position: absolute;
+  transform: translateY(-50%);
+  padding: 6px;
+}
+.link-pen button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1.5px solid var(--ink);
+  background: #fff;
+  color: var(--ink);
+  cursor: pointer;
+}
+.link-pen button:hover {
+  background: var(--ink);
+  color: #fff;
+}
 .link-badge {
   position: absolute;
   right: 6px;
@@ -844,6 +878,36 @@ p {
   inset: -5px;
   border-radius: 50%;
 }
+.el-dot.is-mine {
+  z-index: 1;
+  box-shadow: 0 0 0 2.5px var(--ink);
+}
+.el-dot.is-mine svg {
+  position: absolute;
+  inset: 0;
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.el-dot.is-old {
+  opacity: 0.35;
+}
+.el-dot.is-found {
+  animation: dot-found 0.4s ease-in-out 3;
+}
+@keyframes dot-found {
+  50% {
+    transform: translateY(-10px) scale(1.7);
+  }
+}
+/* Карточка вопроса, за которую не выходит кружок в руке */
+.dot-card {
+  position: absolute;
+  border: 3px solid var(--danger);
+  pointer-events: none;
+}
 .el-dispenser {
   align-items: center;
   justify-content: center;
@@ -892,6 +956,9 @@ p {
 }
 .el-dispenser.is-row:hover .disp-row-dot {
   transform: translateY(-1px);
+}
+.disp-label.is-mine {
+  color: var(--ink);
 }
 .disp-label {
   font-size: 11px;

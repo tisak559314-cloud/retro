@@ -1,11 +1,12 @@
 // Действия над выделением: дублировать, удалить, копировать, порядок, закрепление.
-import type { BoardElement } from '../../shared/types.ts';
+import type { BoardElement, ElementPatch } from '../../shared/types.ts';
 import { DEFAULT_STICKY, STICKY_SIZE } from '../../shared/palette.ts';
-import { normalizeUrl, splitLinks } from '../../shared/link.ts';
+import { linkMarkup, normalizeUrl, plainText, splitLinks, textLinks } from '../../shared/link.ts';
+import { isOnce, keepIn, questionOf } from '../../shared/once.ts';
 import { randomId } from '../lib/identity.ts';
 import { addElements, board, canEdit, deleteElements, nextZ, patchElements } from '../state/board.ts';
 import { toast, ui } from '../state/ui.ts';
-import { askText } from '../ui/Dialogs.tsx';
+import { askLink } from '../ui/Dialogs.tsx';
 import { screenToWorld, view } from '../state/view.ts';
 import { measureHeight } from '../lib/text.tsx';
 
@@ -21,15 +22,19 @@ function editable(): BoardElement[] {
 function cloneAll(items: BoardElement[], dx: number, dy: number): BoardElement[] {
   const myId = board.get().myId || undefined;
   return items
-    .slice()
+    // Ответ на вопрос не копируем: там один кружок на человека.
+    .filter((e) => !(e.type === 'dot' && e.from))
     .sort((a, b) => a.z - b.z)
     .map((e) => ({ ...e, id: randomId(), x: Math.round(e.x + dx), y: Math.round(e.y + dy), z: nextZ(), authorId: myId, locked: false }));
 }
+
+const oneDotOnly = () => toast('На этот вопрос можно поставить только один кружок');
 
 export function duplicateSelection() {
   const items = editable().filter((e) => e.type !== 'dispenser' || board.get().participants[board.get().myId || '']?.isHost);
   if (!items.length) return;
   const clones = cloneAll(items, 24, 24);
+  if (!clones.length) return oneDotOnly();
   addElements(clones);
   ui.set({ selection: clones.map((c) => c.id) });
 }
@@ -75,11 +80,12 @@ function pasteText(text: string) {
   const { width, height } = view.get();
   const c = screenToWorld(width / 2, height / 2);
   const parts = splitLinks(text);
+  const shown = plainText(text);
   const isLink = parts.length === 1 && !!parts[0].href;
   const base = { id: randomId(), z: nextZ(), text, authorId: board.get().myId || undefined };
   let el: BoardElement;
   if (isLink) {
-    const w = Math.min(640, Math.max(160, Math.round(text.length * 11.5)));
+    const w = Math.min(640, Math.max(160, Math.round(shown.length * 11.5)));
     const h = Math.ceil(measureHeight(text, w, 20));
     el = { ...base, type: 'text', x: Math.round(c.x - w / 2), y: Math.round(c.y - h / 2), w, h, fontSize: 20, textColor: '#4262FF' };
   } else {
@@ -100,6 +106,7 @@ function pasteClipboard() {
   const maxX = Math.max(...clipboard.map((e) => e.x + e.w));
   const maxY = Math.max(...clipboard.map((e) => e.y + e.h));
   const clones = cloneAll(clipboard, center.x - (minX + maxX) / 2, center.y - (minY + maxY) / 2);
+  if (!clones.length) return oneDotOnly();
   addElements(clones);
   ui.set({ selection: clones.map((c) => c.id) });
 }
@@ -134,20 +141,56 @@ export function setColor(color: string) {
 export const canLink = (e: BoardElement) => e.type === 'sticky' || e.type === 'shape' || e.type === 'text';
 export const canBlink = (e: BoardElement) => e.type === 'shape' || e.type === 'dot';
 
-/** Прикрепить ссылку к выделенному; пустое поле — убрать. */
+/** Меняет текст элемента; у надписи без фона высота идёт за текстом. */
+function textPatch(e: BoardElement, text: string): ElementPatch {
+  if (e.type !== 'text') return { id: e.id, text };
+  const pad = e.padding || 0;
+  const fs = e.fontSize || 16;
+  return { id: e.id, text, h: Math.max(Math.round(fs * 1.4), Math.ceil(measureHeight(text, e.w - pad * 2, fs, e.fontWeight || 400)) + pad * 2) };
+}
+
+// null — убрать поле: сервер понимает его как «вернуть по умолчанию».
+const NO_LINK = null as unknown as string;
+const join = (text: string | undefined, add: string) => (text?.trim() ? `${text.replace(/\s+$/, '')} ${add}` : add);
+
+/** Кнопка «Ссылка» на панели: правит ссылку выделенного или добавляет новую. */
 export async function editLink() {
   const items = editable().filter(canLink);
   if (!items.length) return;
-  const had = items.some((e) => e.link);
-  const raw = await askText({ title: 'Ссылка', value: items.find((e) => e.link)?.link || '', placeholder: 'https://…', ok: 'Сохранить', allowEmpty: had });
-  if (raw === null) return;
-  const link = raw.trim() ? normalizeUrl(raw) : null;
-  if (raw.trim() && !link) {
-    toast('Это не похоже на ссылку. Пример: https://site.uz/page', 'error');
-    return;
+  if (items.length === 1) {
+    const e = items[0];
+    return editLinkAt(e.id, !e.link && textLinks(e.text || '').length ? 0 : -1);
   }
-  // null — убрать поле: сервер понимает его как «вернуть по умолчанию».
-  patchElements(items.map((e) => ({ id: e.id, link: link as string })));
+  const old = items.find((e) => e.link)?.link;
+  const a = await askLink({ href: old, exists: !!old, addressOnly: true });
+  if (a) patchElements(items.map((e) => ({ id: e.id, link: a.remove ? NO_LINK : normalizeUrl(a.href)! })));
+}
+
+/** Правит ссылку элемента: index — её номер в тексте, −1 — значок в углу (или новая ссылка). */
+export async function editLinkAt(id: string, index: number) {
+  const el = board.get().elements[id];
+  if (!el || !canEdit(el)) return;
+  const link = index >= 0 ? textLinks(el.text || '')[index] : undefined;
+  const bare = !!link && link.text === link.raw;
+  const a = await askLink(link ? { text: bare ? '' : link.text, href: bare ? link.raw : link.href, exists: true } : { href: el.link, exists: !!el.link });
+  if (!a) return;
+  // Пока окно было открыто, элемент могли изменить.
+  const now = board.get().elements[id];
+  if (!now || !canEdit(now)) return toast('Этот элемент уже нельзя изменить', 'error');
+  const text = now.text || '';
+  if (!link) {
+    if (a.remove) return patchElements([{ id, link: NO_LINK }]);
+    // Без своего текста ссылка на заполненном элементе — значок в углу.
+    if (!a.text && text.trim()) return patchElements([{ id, link: normalizeUrl(a.href)! }]);
+    const patch = textPatch(now, join(text, linkMarkup(a.text, a.href)));
+    return patchElements([now.link ? { ...patch, link: NO_LINK } : patch]);
+  }
+  const all = textLinks(text);
+  const cur = all[index]?.raw === link.raw ? all[index] : all.find((l) => l.raw === link.raw);
+  if (!cur) return toast('Ссылку уже изменили — попробуйте ещё раз', 'error');
+  // Убрали ссылку: своё название остаётся текстом, голый адрес стираем.
+  const next = a.remove ? (bare ? '' : link.text) : linkMarkup(a.text, a.href);
+  if (next !== cur.raw) patchElements([textPatch(now, text.slice(0, cur.start) + next + text.slice(cur.start + cur.raw.length))]);
 }
 
 /** Включить или выключить мигание; соседние фигуры мигают по очереди, как гирлянда. */
@@ -184,5 +227,13 @@ export function selectAll() {
 export function nudge(dx: number, dy: number) {
   const items = editable().filter((e) => !e.locked);
   if (!items.length) return;
-  patchElements(items.map((e) => ({ id: e.id, x: e.x + dx, y: e.y + dy })));
+  const els = board.get().elements;
+  patchElements(
+    items.map((e) => {
+      const at = { x: e.x + dx, y: e.y + dy };
+      const src = e.type === 'dot' && e.from ? els[e.from] : undefined;
+      const q = isOnce(src) ? questionOf(src, els) : null;
+      return { id: e.id, ...(q ? keepIn(q.card, { ...at, w: e.w, h: e.h }) : at) };
+    }),
+  );
 }

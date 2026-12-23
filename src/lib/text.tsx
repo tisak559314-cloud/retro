@@ -1,6 +1,6 @@
 // Текст на доске: **жирный** и переносы строк; подбор размера шрифта под стикер.
 import { Fragment, type MouseEvent, type ReactNode } from 'react';
-import { splitLinks } from '../../shared/link.ts';
+import { plainText, splitBold, splitLinks } from '../../shared/link.ts';
 
 export function RichText({ text }: { text: string }): ReactNode {
   const lines = text.split('\n');
@@ -34,22 +34,12 @@ function renderLinks(text: string, key: string): ReactNode[] {
 }
 
 function renderBold(line: string): ReactNode[] {
-  const out: ReactNode[] = [];
-  const re = /\*\*(.+?)\*\*/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  let k = 0;
-  while ((m = re.exec(line))) {
-    if (m.index > last) out.push(...renderLinks(line.slice(last, m.index), `t${k}`));
-    out.push(<strong key={k++}>{renderLinks(m[1], 'b')}</strong>);
-    last = m.index + m[0].length;
-  }
-  if (last < line.length) out.push(...renderLinks(line.slice(last), 'end'));
-  if (out.length === 0) out.push('​');
-  return out;
+  const parts = splitBold(line);
+  if (!parts.length) return ['​'];
+  return parts.map((p, i) => (p.bold ? <strong key={i}>{renderLinks(p.text, 'b')}</strong> : <Fragment key={i}>{renderLinks(p.text, 't')}</Fragment>));
 }
 
-export const stripMarks = (t: string) => t.replace(/\*\*(.+?)\*\*/g, '$1');
+export const stripMarks = plainText;
 
 let meas: HTMLDivElement | null = null;
 const cache = new Map<string, number>();

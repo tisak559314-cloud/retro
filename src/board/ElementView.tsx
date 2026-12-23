@@ -2,8 +2,9 @@
 import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react';
 import { ExternalLink, Lock, Minus, Plus, ThumbsUp } from 'lucide-react';
 import type { BoardElement, ElementPatch } from '../../shared/types.ts';
-import { MIN_FONT, RichText, fitFontSize, linkProps, measureHeight, stickyMaxFont, stickyPadding } from '../lib/text.tsx';
-import { api, deleteElements, patchElements } from '../state/board.ts';
+import { MIN_FONT, RichText, fitFontSize, linkProps, measureHeight, stickyMaxFont, stickyPadding, stripMarks } from '../lib/text.tsx';
+import { answerName, dotOf, questionOf } from '../../shared/once.ts';
+import { api, board, deleteElements, patchElements } from '../state/board.ts';
 import { ui } from '../state/ui.ts';
 import { view } from '../state/view.ts';
 import { ArtIcon } from './Art.tsx';
@@ -25,6 +26,39 @@ interface Props {
   vote: VoteProps | null;
 }
 
+/** Кружок-ответ. Свой — с чёрным контуром и галочкой: эту отметку видит только хозяин. */
+function AnswerDot({ el, selected, style }: { el: BoardElement; selected: boolean; style: CSSProperties }) {
+  const mine = board.use((s) => !!s.myId && s.myId === el.authorId);
+  const old = ui.use((s) => mine && s.heldDot?.from === el.from && s.heldDot?.id !== el.id);
+  const found = ui.use((s) => (s.foundDot?.id === el.id ? s.foundDot.n : 0));
+  return (
+    <div
+      key={found}
+      className={`el el-dot${selected ? ' is-selected' : ''}${mine ? ' is-mine' : ''}${old ? ' is-old' : ''}${found ? ' is-found' : ''}`}
+      data-id={el.id}
+      style={{ ...style, background: el.color }}
+      title={mine ? 'Ваш кружок' : undefined}
+    >
+      {mine && (
+        <svg viewBox="0 0 16 16" aria-hidden>
+          <path d="M4 8.4l2.8 2.8L12 5.6" />
+        </svg>
+      )}
+    </div>
+  );
+}
+
+/** Подпись лотка «один на человека»: куда уже поставлен свой кружок. */
+function OnceLabel({ el }: { el: BoardElement }) {
+  const mine = board.use((s) => dotOf(el.id, s.myId, s.elements));
+  const held = ui.use((s) => s.heldDot?.from === el.id);
+  if (!mine || held) return <span className="disp-label">{el.text || 'Тяни кружок'}</span>;
+  const els = board.get().elements;
+  const q = questionOf(el, els);
+  const name = q ? answerName(q, mine, els) : '';
+  return <span className="disp-label is-mine">{name ? `Твой: ${name}` : 'Твой поставлен'}</span>;
+}
+
 function ElementViewInner({ el, selected, editing, isHost, vote }: Props) {
   const base: CSSProperties = { left: el.x, top: el.y, width: el.w, height: el.h };
 
@@ -37,6 +71,7 @@ function ElementViewInner({ el, selected, editing, isHost, vote }: Props) {
   }
 
   if (el.type === 'dot') {
+    if (el.from) return <AnswerDot el={el} selected={selected} style={base} />;
     return <div className={`el el-dot${selected ? ' is-selected' : ''}${blinkClass(el)}`} data-id={el.id} style={{ ...base, background: el.color }} />;
   }
 
@@ -79,7 +114,7 @@ function ElementViewInner({ el, selected, editing, isHost, vote }: Props) {
             <span key={i} style={{ background: el.color }} />
           ))}
         </span>
-        <span className="disp-label">{el.text || 'Тяни кружок'}</span>
+        {el.once ? <OnceLabel el={el} /> : <span className="disp-label">{el.text || 'Тяни кружок'}</span>}
       </div>
     );
   }
@@ -211,7 +246,7 @@ function mayOverflow(el: BoardElement, pad: number): boolean {
   if (!el.text && !el.placeholder) return false;
   const fs = el.fontSize || 16;
   const perLine = Math.max(1, Math.floor((el.w - pad * 2) / (fs * 0.68)));
-  const lines = (el.text || el.placeholder || '').split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / perLine)), 0);
+  const lines = stripMarks(el.text || el.placeholder || '').split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / perLine)), 0);
   return lines * fs * 1.35 > el.h - pad * 2;
 }
 
