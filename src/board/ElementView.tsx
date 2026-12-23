@@ -88,7 +88,9 @@ function ElementViewInner({ el, selected, editing, isHost, vote }: Props) {
   if (el.type === 'dispenser' && el.spawn === 'sticky') {
     return (
       <div className="el el-dispenser is-pad" data-id={el.id} style={base} title="Потяните, чтобы взять стикер">
-        <span className="disp-pad" aria-hidden style={{ background: el.color }} />
+        <span className="disp-pad" aria-hidden style={{ background: el.color }}>
+          <SnowCap w={30} h={30} />
+        </span>
         <span className="disp-label">Стикеры — бери</span>
       </div>
     );
@@ -250,19 +252,59 @@ function mayOverflow(el: BoardElement, pad: number): boolean {
   return lines * fs * 1.35 > el.h - pad * 2;
 }
 
+/** Во сколько раз снег на стикере крупнее образца (154 px). На больших стикерах он дальше не растёт. */
+const snowScale = (w: number, h: number) => Math.min(1.4, Math.min(w, h) / 154);
+/** Длины потёков снега: вразнобой, но одинаково у всех, чтобы доска не мельтешила. */
+const DRIPS = [6, 2, 10, 4, 13, 3, 8, 1];
+
+/** Снежная шапка: сугробы сверху, потёки снизу. Чем шире стикер, тем их больше — рисунок не растягивается. */
+const SnowCap = memo(function SnowCap({ w, h }: { w: number; h: number }) {
+  const u = snowScale(w, h);
+  // Над стикером снег почти не торчит: там подписи шаблона и соседние стикеры.
+  const side = 3 * u;
+  const rise = 4 * u;
+  const crown = 10 * u;
+  const width = w + side * 2;
+  const base = rise + 11 * u;
+  const bumps = Math.max(3, Math.round(width / (36 * u)));
+  const bump = (width - 10 * u) / bumps;
+  const drips = Math.max(4, Math.round(width / (23 * u)));
+  const step = width / drips;
+  const r = step * 0.32;
+  const gap = step * 0.18;
+  let d = `M0 ${base}V${crown}Q0 ${4 * u} ${5 * u} ${4 * u}`;
+  for (let i = 0; i < bumps; i++) d += `q${bump / 2} ${(i % 2 ? -6 : -8) * u} ${bump} 0`;
+  d += `Q${width} ${4 * u} ${width} ${crown}V${base}`;
+  for (let i = 0; i < drips; i++) {
+    const len = DRIPS[i % DRIPS.length] * u;
+    // Крайние потёки прижаты к краю, между соседними — округлый просвет.
+    d += `v${len}a${r} ${r} 0 0 1 ${-2 * r} 0v${-len}`;
+    if (i < drips - 1) d += `a${gap * (drips / (drips - 1))} ${gap} 0 0 0 ${-2 * gap * (drips / (drips - 1))} 0`;
+  }
+  return (
+    <svg className="snow-cap" aria-hidden width={width} height={base + 28 * u} style={{ left: -side, top: -rise }}>
+      <path d={d + 'Z'} fill="#fff" stroke="#C3D5F0" strokeWidth={1.6 * u} strokeLinejoin="round" />
+    </svg>
+  );
+});
+
 function Sticky({ el, selected, editing, vote }: { el: BoardElement; selected: boolean; editing: boolean; vote: VoteProps | null }) {
   const pad = stickyPadding(el.w, el.h);
   const max = stickyMaxFont(el.w, el.h, el.fontSize);
+  // Текст начинается под снегом.
+  const u = snowScale(el.w, el.h);
+  const head = Math.round(32 * u);
   // Во время голосования внизу стоят кнопки — текст поднимаем над ними; на маленьком стикере кнопки меньше.
   const small = Math.min(el.w, el.h) < 150;
   const foot = vote?.active ? (small ? 26 : 40) : pad;
-  const size = fitFontSize(el.text || ' ', el.w - pad * 2, el.h - pad - foot, max, el.fontWeight || 400);
+  const size = fitFontSize(el.text || ' ', el.w - pad * 2, el.h - head - foot, max, el.fontWeight || 400);
   return (
     <div
       className={`el el-sticky${small ? ' is-small' : ''}${selected ? ' is-selected' : ''}${editing || size <= MIN_FONT ? ' is-clip' : ''}`}
       data-id={el.id}
-      style={{ left: el.x, top: el.y, width: el.w, height: el.h, background: el.color || '#FFF9B1', padding: `${pad}px ${pad}px ${foot}px`, fontSize: size }}
+      style={{ left: el.x, top: el.y, width: el.w, height: el.h, background: el.color || '#FFF9B1', padding: `${head}px ${pad}px ${foot}px`, borderRadius: 12 * u, fontSize: size }}
     >
+      <SnowCap w={el.w} h={el.h} />
       {editing ? (
         <TextEditor el={el} fontSize={size} />
       ) : (
