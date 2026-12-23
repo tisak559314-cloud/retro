@@ -5,6 +5,8 @@ import {
   ChevronLeft,
   DoorOpen,
   Headphones,
+  Lightbulb,
+  LightbulbOff,
   Link2,
   MessageSquare,
   Mic,
@@ -15,6 +17,7 @@ import {
 } from 'lucide-react';
 import { api, board, useMe } from '../state/board.ts';
 import { openPanel, toast, ui } from '../state/ui.ts';
+import { view } from '../state/view.ts';
 import { call, joinCall, leaveCall, setMic } from '../rtc/call.ts';
 import { AvatarStack } from '../ui/Avatar.tsx';
 import { Modal } from '../ui/Modal.tsx';
@@ -85,6 +88,19 @@ export function TopLeft() {
   );
 }
 
+/** Кнопка ведущего: мигание гирлянд сразу у всех. Видна, только если на доске есть чему мигать. */
+function BlinkButton() {
+  const on = board.use((s) => s.blinking);
+  const has = board.use((s) => Object.values(s.elements).some((e) => e.type === 'garland' || !!e.blink));
+  if (!has) return null;
+  const toggle = () => void api.setBlinking(!on).then((r) => r.ok && toast(on ? 'Гирлянды не мигают' : 'Гирлянды мигают'));
+  return (
+    <button type="button" className={`icon-btn${on ? ' is-on' : ''}`} data-tip={on ? 'Выключить мигание' : 'Включить мигание'} aria-label="Мигание гирлянд" aria-pressed={on} onClick={toggle}>
+      {on ? <Lightbulb size={19} /> : <LightbulbOff size={19} />}
+    </button>
+  );
+}
+
 export function TopRight() {
   const participants = board.use((s) => s.participants);
   const vote = board.use((s) => s.vote);
@@ -104,11 +120,13 @@ export function TopRight() {
     .filter((p) => p.online)
     .sort((a, b) => (a.id === meP?.id ? -1 : b.id === meP?.id ? 1 : a.joinedAt - b.joinedAt));
   const isHost = !!meP?.isHost;
+  // На телефоне — один аватар и «+N», иначе кнопки не помещаются.
+  const narrow = view.use((s) => s.width <= 560);
 
   return (
     <div className="ui-layer top-right">
       <div className="panel top-tools">
-        <AvatarStack people={online} onClick={() => openPanel('people')} />
+        <AvatarStack people={online} max={narrow ? 1 : 4} onClick={() => openPanel('people')} />
         <span className="v-sep" />
         {isHost && (
           <button
@@ -122,6 +140,7 @@ export function TopRight() {
             <Timer size={19} />
           </button>
         )}
+        {isHost && <BlinkButton />}
         <button
           type="button"
           className={`icon-btn${panel === 'vote' ? ' is-on' : ''}${vote?.status === 'active' ? ' has-live' : ''}`}

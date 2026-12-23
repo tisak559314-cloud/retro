@@ -37,6 +37,8 @@ export const board = createStore({
   boardId: null as string | null,
   myId: null as string | null,
   title: '',
+  /** Мигают ли гирлянды — общее для всех участников. */
+  blinking: true,
   elements: {} as Record<string, BoardElement>,
   participants: {} as Record<string, Participant>,
   rooms: emptyRooms,
@@ -139,6 +141,7 @@ function applySnapshot(b: BoardSnapshot, myId: string) {
     boardId: b.id,
     myId,
     title: b.title,
+    blinking: b.blinking !== false,
     elements: b.elements,
     participants: b.participants,
     rooms: b.rooms,
@@ -274,6 +277,7 @@ export function connect(payload: JoinPayload): Promise<string | null> {
       cursorFrame.schedule();
     });
     s.on('board:meta', (m: { title: string }) => board.set({ title: m.title }));
+    s.on('board:blinking', (on: boolean) => board.set({ blinking: on }));
     s.on('board:deleted', () => board.set({ status: 'deleted' }));
     s.on('summon', (t: ViewTarget & { by: string }) => {
       flyTo(t, 700);
@@ -522,6 +526,7 @@ export function hideCursor() {
 
 export const api = {
   rename: (title: string) => action('board:rename', { title }),
+  setBlinking: (on: boolean) => action('board:blinking', { on }),
   profile: (name: string, color: string) => {
     // После разрыва связи входим уже с новым именем, а не возвращаем старое.
     if (joinPayload) joinPayload = { ...joinPayload, name, color };

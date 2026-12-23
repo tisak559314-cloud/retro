@@ -161,6 +161,8 @@ export interface BoardMeta {
 }
 
 export interface BoardSnapshot extends BoardMeta {
+  /** Мигают ли гирлянды. */
+  blinking: boolean;
   elements: Record<string, BoardElement>;
   participants: Record<string, Participant>;
   rooms: RoomsState;

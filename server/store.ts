@@ -47,6 +47,8 @@ export interface StoredBoard {
   hostRevoked: Record<string, true>;
   /** Нужно ли имя при входе. Нет — вошедшему без имени даём имя сами (Visitor, Creator…). */
   requireName: boolean;
+  /** Мигают ли гирлянды: переключает ведущий, действует для всех. */
+  blinking: boolean;
 }
 
 export const MAX_CHAT = 500;
@@ -100,6 +102,7 @@ function normalize(raw: Partial<StoredBoard> & { id: string }): StoredBoard {
     userKeys,
     hostRevoked,
     requireName: raw.requireName !== false,
+    blinking: raw.blinking !== false,
   };
 }
 
@@ -166,6 +169,7 @@ export function createBoard(title: string, template: TemplateId, requireName = t
     userKeys: {},
     hostRevoked: {},
     requireName,
+    blinking: true,
   };
   boards.set(id, board);
   saveNow(board);

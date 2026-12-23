@@ -811,16 +811,22 @@ const BLINK_MS = 650;
  */
 function useBlink() {
   const ref = useRef<HTMLDivElement>(null);
+  const on = board.use((s) => s.blinking);
   useEffect(() => {
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    if (!on || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
     let t = 0;
     const timer = window.setInterval(() => {
       if (document.hidden || !ref.current) return;
       t = (t % 3) + 1;
       ref.current.dataset.beat = String(t);
     }, BLINK_MS);
-    return () => clearInterval(timer);
-  }, []);
+    const world = ref.current;
+    return () => {
+      clearInterval(timer);
+      // Выключили — все лампочки горят ровно.
+      delete world?.dataset.beat;
+    };
+  }, [on]);
   return ref;
 }
 

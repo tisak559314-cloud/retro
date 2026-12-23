@@ -2794,6 +2794,9 @@ p {
   .top-tools .icon-btn {
     width: 34px;
   }
+  .top-tools .v-sep {
+    display: none;
+  }
   .share-btn {
     width: 44px;
     padding: 0;

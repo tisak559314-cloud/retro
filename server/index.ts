@@ -181,6 +181,7 @@ function snapshot(b: StoredBoard, p: Participant): BoardSnapshot {
   return {
     id: b.id,
     title: b.title,
+    blinking: b.blinking,
     createdAt: b.createdAt,
     updatedAt: b.updatedAt,
     elements: b.elements,
@@ -734,6 +735,17 @@ io.on('connection', (socket: S) => {
     c.b.title = title;
     touch(c.b);
     io.to(roomOf(c.b.id)).emit('board:meta', { title });
+    ok(cb);
+  });
+
+  socket.on('board:blinking', (raw: { on?: boolean }, cb: unknown) => {
+    const c = ctx();
+    if (!c) return fail(cb, 'Нет подключения к доске');
+    if (!c.p.isHost) return fail(cb, 'Гирлянды включает фасилитатор');
+    if (typeof raw?.on !== 'boolean') return fail(cb, 'Неверные данные');
+    c.b.blinking = raw.on;
+    touch(c.b);
+    io.to(roomOf(c.b.id)).emit('board:blinking', raw.on);
     ok(cb);
   });
 
